@@ -918,6 +918,19 @@ surface_to_texture(struct eagl *e, struct image *image)
 	glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
 	glPixelStorei(GL_UNPACK_ROW_LENGTH, (GLint)(row / pixel));
 	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+	{
+		static unsigned upload_dbg;
+		if (upload_dbg++ < 8 && base != NULL) {
+			uint64_t sum = 0;
+			size_t n = (size_t)image->width * (size_t)pixel < 64 ? (size_t)image->width * (size_t)pixel : 64;
+
+			for (size_t i = 0; i < n; i++)
+				sum += base[i];
+			say("hakios-gl: dbg-upload: texture %u surface %u %ux%u row %zu base %p first %02x%02x%02x%02x first-bytes-sum %llu\n",
+			    image->texture, IOSurfaceGetID(surface), image->width, image->height, row, base,
+			    base[0], base[1], base[2], base[3], (unsigned long long)sum);
+		}
+	}
 	glTexImage2D(image->to, 0, (GLint)internal_format(image->internal, image->format), image->width, image->height, 0,
 	    image->format, image->type, base);
 	glPixelStorei(GL_UNPACK_ROW_LENGTH, row_length);
