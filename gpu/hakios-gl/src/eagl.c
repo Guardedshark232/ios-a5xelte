@@ -3649,6 +3649,13 @@ my_glDrawArrays(void *context, GLenum mode, GLint first, GLsizei count)
 	count_spans(e, mode, count);
 	e->draws++;
 	e->triangles += triangles_of(mode, count);
+	{
+		static unsigned dbg_draw;
+		if (dbg_draw++ < 16 && e->bound[0] != 0) {
+			say("hakios-gl: dbg-draw: arrays %u mode %#x first %d count %d bound[0]=%u program=%u colour=%u fbo=%u\n",
+			    dbg_draw, mode, first, count, e->bound[0], e->program, e->colour, e->framebuffer);
+		}
+	}
 	if (eagl_tracing) {
 		eagl_trace("glDrawArrays(%#x, %d, %d)\n", mode, first, count);
 		trace_draw(e, 0, NULL, first, count);
@@ -3689,6 +3696,13 @@ my_glDrawElements(void *context, GLenum mode, GLsizei count, GLenum type, const 
 	count_spans(e, mode, count);
 	e->draws++;
 	e->triangles += triangles_of(mode, count);
+	{
+		static unsigned dbg_draw;
+		if (dbg_draw++ < 16 && e->bound[0] != 0) {
+			say("hakios-gl: dbg-draw: elements %u mode %#x count %d bound[0]=%u program=%u colour=%u fbo=%u\n",
+			    dbg_draw, mode, count, e->bound[0], e->program, e->colour, e->framebuffer);
+		}
+	}
 	if (eagl_tracing) {
 		eagl_trace("glDrawElements(%#x, %d, %#x, %p)\n", mode, count, type, indices);
 		trace_draw(e, type, indices, 0, count);
