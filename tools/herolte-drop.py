@@ -169,17 +169,41 @@ def pack(items):
     return blob, entries, ident
 
 
+def show_entries(entries):
+    shown = [e for e in entries if '/apps/' not in e[0]]
+    for path, mode, data in shown:
+        print(f'  {"dir " if mode == 0 else oct(mode)} {path} {len(data)} bytes')
+    if len(shown) != len(entries):
+        print(f'  ... and {len(entries) - len(shown)} entries of apps/')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('adb')
     ap.add_argument('items', nargs='*', help='DEST=SRC')
     ap.add_argument('--clear', action='store_true', help='erase the package header')
+    ap.add_argument('--pack-only', metavar='OUT', help='write the package to OUT and stop (no phone)')
+    ap.add_argument('--device-size', type=int, metavar='BYTES', help='USERDATA size, when no phone is attached')
     args = ap.parse_args()
 
-    size = int(adb(args.adb, 'shell', f'blockdev --getsize64 {DEV}').strip())
+    if args.pack_only:
+        if not args.items:
+            ap.error('nothing to drop')
+        blob, entries, ident = pack([i.split('=', 1) for i in args.items])
+        open(args.pack_only, 'wb').write(blob)
+        show_entries(entries)
+        if args.device_size:
+            first = args.device_size // BLOCK - LOG_BLOCKS - DROP_BLOCKS
+            print(f'package {ident}: {len(blob)} bytes at block {first} (offline)')
+        else:
+            print(f'package {ident}: {len(blob)} bytes (offline)')
+        return
+
+    size = args.device_size or int(adb(args.adb, 'shell', f'blockdev --getsize64 {DEV}').strip())
     first = size // BLOCK - LOG_BLOCKS - DROP_BLOCKS
     if args.clear:
-        adb(args.adb, 'shell', f'dd if=/dev/zero of={DEV} bs={BLOCK} seek={first} count=1 conv=fsync')
+        adb(args.adb, 'shell', f'dd if=/dev/zero of={DEV} bs={BLOCK} seek={first} count=1')
+        adb(args.adb, 'shell', 'sync')
         print('drop zone cleared')
         return
     if not args.items:
@@ -188,17 +212,15 @@ def main():
     local = 'herolte-drop.bin'
     open(local, 'wb').write(blob)
     adb(args.adb, 'push', local, '/tmp/drop.bin')
-    adb(args.adb, 'shell', f'dd if=/tmp/drop.bin of={DEV} bs={BLOCK} seek={first} conv=fsync')
+    # TWRP's toybox dd rejects conv=fsync; sync the whole device afterwards.
+    adb(args.adb, 'shell', f'dd if=/tmp/drop.bin of={DEV} bs={BLOCK} seek={first}')
+    adb(args.adb, 'shell', 'sync')
     back = adb(args.adb, 'shell', f'dd if={DEV} bs={BLOCK} skip={first} count={len(blob) // BLOCK} '
                                   f'2>/dev/null | sha256sum').split()[0].decode()
     adb(args.adb, 'shell', 'rm /tmp/drop.bin')
     os.remove(local)
     ok = back == hashlib.sha256(blob).hexdigest()
-    shown = [e for e in entries if '/apps/' not in e[0]]
-    for path, mode, data in shown:
-        print(f'  {"dir " if mode == 0 else oct(mode)} {path} {len(data)} bytes')
-    if len(shown) != len(entries):
-        print(f'  ... and {len(entries) - len(shown)} entries of apps/')
+    show_entries(entries)
     print(f'package {ident}: {len(blob)} bytes at block {first} -> {"verified" if ok else "MISMATCH"}')
     sys.exit(0 if ok else 1)
 
