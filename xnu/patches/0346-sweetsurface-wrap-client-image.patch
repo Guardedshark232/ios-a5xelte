@@ -1,0 +1,152 @@
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index 4659053..93cf833 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -12,6 +12,9 @@
+  *   sel 4   lookup by id: scalar [id], struct out = lock result
+  *   sel 34  lookup by mach port: scalar [port name], struct out = lock result
+  *   sel 35  create mach port: scalars [id, options], scalar out [port name]
++ *   sel 6   wrap a client image: struct in 0x20 (address, width, height,
++ *           pixel format, bytes per element, bytes per row, allocation size),
++ *           struct out = lock result. The surface is the client's memory.
+  *   traps   0/1 use count +/- (id, category), 2 lock / 3 unlock
+  *           (id, options, &seed), 4/5 release (id)
+  *
+@@ -439,6 +442,7 @@ class IOSurfaceRootUserClient : public IOUserClient {
+ 	IOReturn addRef(SweetSurface *s, SweetSurfaceRef **refOut, bool *existing);
+ 	IOReturn returnSurface(SweetSurface *s, IOExternalMethodArguments *args);
+ 	IOReturn create(IOExternalMethodArguments *args);
++	IOReturn wrapImage(IOExternalMethodArguments *args);
+ 
+ public:
+ 	bool initWithTask(task_t owningTask, void *securityID, UInt32 type) APPLE_KEXT_OVERRIDE;
+@@ -876,6 +880,107 @@ IOSurfaceRootUserClient::create(IOExternalMethodArguments *args)
+ 	return ret;
+ }
+ 
++/*
++ * Selector 6: a surface over an image the client made itself (CoreAnimation
++ * uploads layer contents this way). The structure is 32 bytes:
++ *
++ *   +0x00 u64 address of the pixels, in the calling task
++ *   +0x08 u32 width
++ *   +0x0c u32 height
++ *   +0x10 u32 pixel format
++ *   +0x14 u32 bytes per element
++ *   +0x18 u32 bytes per row
++ *   +0x1c u32 allocation size
++ *
++ * The address is not page aligned: the library puts a header before the
++ * pixels (the log's 64x64 image starts at 0x...c020). The mapping therefore
++ * starts at the page below and the result's offset (+0x2c) says where the
++ * pixels begin, as IOSurface's own result does. Nothing is copied: the
++ * surface is the client's memory, wired while the surface lives, so what the
++ * client draws later is seen by everyone who maps it. (The old code refused
++ * this selector, and CoreAnimation's attachImage: then had no surface.)
++ */
++IOReturn
++IOSurfaceRootUserClient::wrapImage(IOExternalMethodArguments *args)
++{
++	struct {
++		uint64_t address;
++		uint32_t width;
++		uint32_t height;
++		uint32_t pixelFormat;
++		uint32_t bytesPerElement;
++		uint32_t bytesPerRow;
++		uint32_t allocSize;
++	} image;
++	SweetSurface *s;
++	uint64_t base, used, len;
++	IOReturn why[2] = { kIOReturnError, kIOReturnError };
++	const IOOptionBits ways[2] = { kIODirectionInOut, kIODirectionOut };
++	bool wired = false;
++
++	if (args->structureInput == NULL || args->structureInputSize < sizeof(image)) {
++		return kIOReturnBadArgument;
++	}
++	memcpy(&image, args->structureInput, sizeof(image));
++	used = (uint64_t)image.bytesPerRow * image.height;
++	if (image.address == 0 || image.width == 0 || image.height == 0 ||
++	    image.width > SWEET_SURFACE_MAX_DIM || image.height > SWEET_SURFACE_MAX_DIM ||
++	    image.bytesPerElement == 0 || image.bytesPerElement > 64 ||
++	    image.bytesPerRow < (uint64_t)image.width * image.bytesPerElement ||
++	    image.allocSize < used || image.allocSize > SWEET_SURFACE_MAX_ALLOC) {
++		IOLog("SWEET SURF: wrap refused: %llx %ux%u fmt 0x%x bpe %u bpr %u size %u (pixels %llu)\n",
++		    (unsigned long long)image.address, image.width, image.height, image.pixelFormat,
++		    image.bytesPerElement, image.bytesPerRow, image.allocSize, (unsigned long long)used);
++		return kIOReturnBadArgument;
++	}
++	s = sweet_surface_alloc();
++	if (s == NULL) {
++		return kIOReturnNoMemory;
++	}
++	base = image.address & ~(uint64_t)PAGE_MASK;
++	s->offset = (uint32_t)(image.address & PAGE_MASK);
++	len = (s->offset + (uint64_t)image.allocSize + PAGE_MASK) & ~(uint64_t)PAGE_MASK;
++	for (int w = 0; w < 2 && !wired; w++) {
++		IOMemoryDescriptor *over = IOMemoryDescriptor::withAddressRange((mach_vm_address_t)base,
++		    (mach_vm_size_t)len, ways[w], fTask);
++		why[w] = over != NULL ? over->prepare() : kIOReturnNoMemory;
++		if (why[w] == kIOReturnSuccess) {
++			s->memory = over;
++			wired = true;
++		} else {
++			OSSafeReleaseNULL(over);
++		}
++	}
++	if (!wired) {
++		IOLog("SWEET SURF: wrap %llx %ux%u bpr %u size %u: not wired (0x%x, 0x%x)\n",
++		    (unsigned long long)image.address, image.width, image.height, image.bytesPerRow,
++		    image.allocSize, why[0], why[1]);
++		s->release();
++		return kIOReturnVMError;
++	}
++	s->width = image.width;
++	s->height = image.height;
++	s->bytesPerElement = (uint16_t)image.bytesPerElement;
++	s->elementWidth = s->elementHeight = 1;
++	s->pixelFormat = image.pixelFormat;
++	s->bytesPerRow = image.bytesPerRow;
++	s->allocSize = image.allocSize;
++	s->cacheMode = 0;
++	s->planeCount = 0;
++	s->parentID = 0;
++	s->mapCache = kIOMapDefaultCache;
++	if (!sweet_surface_publish(s)) {
++		s->release();
++		return kIOReturnNoResources;
++	}
++	IOLog("SWEET SURF: wrap %llx (offset %u, %llu mapped) %ux%u fmt 0x%x bpr %u size %u -> id %u\n",
++	    (unsigned long long)image.address, s->offset, (unsigned long long)len,
++	    s->width, s->height, s->pixelFormat, s->bytesPerRow, s->allocSize, s->id);
++	IOReturn ret = returnSurface(s, args);
++	s->release();
++	return ret;
++}
++
+ #if defined(ARM64_BOARD_CONFIG_HEROLTE)
+ IOReturn
+ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
+@@ -949,14 +1054,15 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 		return kIOReturnSuccess;
+ 	}
+ 	case 6:         /* wrap client image: struct in 0x20 */
++		sweet_surf_log_once("sel", selector);
++		return wrapImage(args);
+ 	case 7:         /* wrap client memory: scalars [address, length] */
+ 		/*
+-		 * Both answer with a lock result that the library turns into an
+-		 * IOSurfaceClient. Not implemented: refuse, so the library returns
+-		 * NULL and the caller (CoreAnimation's image upload) takes its
+-		 * copying path. The default case's zeroed "success" left a client
+-		 * with NULL pointers, and IOSurfaceGetBulkAttachments faulted on
+-		 * NULL+0x30.
++		 * Answers with a lock result that the library turns into an
++		 * IOSurfaceClient, but no caller has been seen asking for it:
++		 * refuse, so the library returns NULL. The default case's zeroed
++		 * "success" left a client with NULL pointers, and
++		 * IOSurfaceGetBulkAttachments faulted on NULL+0x30.
+ 		 */
+ 		sweet_surf_log_once("sel", selector);
+ #if defined(ARM64_BOARD_CONFIG_HEROLTE)

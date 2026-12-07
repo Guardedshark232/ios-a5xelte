@@ -1,0 +1,38 @@
+diff --git a/iokit/Kernel/arm/HeroGPU.cpp b/iokit/Kernel/arm/HeroGPU.cpp
+index 9bb2ee5..931b2b6 100644
+--- a/iokit/Kernel/arm/HeroGPU.cpp
++++ b/iokit/Kernel/arm/HeroGPU.cpp
+@@ -146,7 +146,9 @@ herogpu_surface_sync(SweetSurface *s)
+ 	if (k == 0) {
+ 		return;
+ 	}
+-	for (uintptr_t p = k & ~(uintptr_t)63; p < k + s->allocSize; p += 64) {
++	/* (a wrapped client image has a header before its pixels: s->offset) */
++	uintptr_t begin = k + s->offset, end = begin + s->allocSize;
++	for (uintptr_t p = begin & ~(uintptr_t)63; p < end; p += 64) {
+ 		__asm__ volatile ("dc civac, %0" : : "r" (p) : "memory");
+ 	}
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+@@ -154,9 +156,10 @@ herogpu_surface_sync(SweetSurface *s)
+ 
+ /*
+  * Map IOSurface `id`'s pixels into the GPU (the EAGL shim's GPU blit into
+- * backboardd's display surfaces). Kernel-allocated and physical surfaces
+- * only: wrapped client memory is not a SweetSurface buffer the GPU may
+- * write. The surface stays retained until the BO is freed.
++ * backboardd's display surfaces). Kernel-allocated, physical and wrapped
++ * client surfaces: a wrapped one has a header before its pixels, and the
++ * BO starts at the page below them (s->offset says where the pixels are).
++ * The surface stays retained until the BO is freed.
+  */
+ static bool
+ herogpu_bo_import_surface(struct herogpu_bo *bo, uint32_t id)
+@@ -166,7 +169,7 @@ herogpu_bo_import_surface(struct herogpu_bo *bo, uint32_t id)
+ 		OSSafeReleaseNULL(s);
+ 		return false;
+ 	}
+-	uint64_t size = ((uint64_t)s->allocSize + 0xfff) & ~0xfffull;
++	uint64_t size = ((uint64_t)s->offset + s->allocSize + 0xfff) & ~0xfffull;
+ 	if (size > s->memory->getLength() || size > HEROGPU_MAX_BO_BYTES) {
+ 		s->release();
+ 		return false;

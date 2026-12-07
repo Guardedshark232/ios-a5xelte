@@ -110,6 +110,12 @@ typedef GLDEBUGPROC GLDEBUGPROCKHR;
 #define GL_VERSION                      0x1f02
 #define GL_EXTENSIONS                   0x1f03
 #define GL_TEXTURE_BINDING_2D           0x8069
+#define GL_RENDERBUFFER                 0x8d41
+#define GL_RENDERBUFFER_BINDING         0x8ca7
+#define GL_RENDERBUFFER_WIDTH           0x8d42
+#define GL_RENDERBUFFER_HEIGHT          0x8d43
+#define GL_RENDERBUFFER_INTERNAL_FORMAT 0x8d44
+#define GL_FRAMEBUFFER_BINDING          0x8ca6
 #define GL_BGRA                         0x80e1
 #define GL_INFO_LOG_LENGTH              0x8b84
 #define GL_COMPILE_STATUS               0x8b81
@@ -257,6 +263,10 @@ struct eagl {
 	struct image images[4096];
 	unsigned image_count;
 	uint16_t image_index[65536];    /* texture name -> its image + 1 (0: none), for names under 65536 */
+	struct {                        /* renderbuffers attachImage: gave a surface: their texture stand-ins */
+		GLuint renderbuffer, texture;
+	} renderbuffer_textures[64];
+	unsigned renderbuffer_texture_count;
 	GLuint framebuffer;             /* the one bound */
 	GLuint colour;                  /* ... and the texture that is its colour attachment (0: none, or no texture) */
 	GLuint reader;                  /* a framebuffer of ours, to read a texture back */
@@ -613,6 +623,40 @@ image_forget(struct eagl *e, GLuint texture)
 		if (image != &e->images[e->image_count] && image->texture < 65536) {
 			e->image_index[image->texture] = (uint16_t)(image - e->images + 1);
 		}
+	}
+}
+
+/*
+ * attachImage: gives a renderbuffer a surface. iOS's library makes the renderbuffer's storage
+ * the surface; here it is replaced, wherever it is attached, by a texture of the same size that
+ * the end of the frame copies into the surface (target_to_surface()).
+ */
+static GLuint
+renderbuffer_texture(struct eagl *e, GLuint renderbuffer)
+{
+	for (unsigned i = 0; i < e->renderbuffer_texture_count; i++) {
+		if (e->renderbuffer_textures[i].renderbuffer == renderbuffer) {
+			return e->renderbuffer_textures[i].texture;
+		}
+	}
+	return 0;
+}
+
+static void
+set_renderbuffer_texture(struct eagl *e, GLuint renderbuffer, GLuint texture)
+{
+	for (unsigned i = 0; i < e->renderbuffer_texture_count; i++) {
+		if (e->renderbuffer_textures[i].renderbuffer == renderbuffer) {
+			e->renderbuffer_textures[i].texture = texture;
+			return;
+		}
+	}
+	if (e->renderbuffer_texture_count < sizeof(e->renderbuffer_textures) / sizeof(e->renderbuffer_textures[0])) {
+		e->renderbuffer_textures[e->renderbuffer_texture_count].renderbuffer = renderbuffer;
+		e->renderbuffer_textures[e->renderbuffer_texture_count].texture = texture;
+		e->renderbuffer_texture_count++;
+	} else {
+		say("hakios-gl: more renderbuffers with surfaces than there is room for\n");
 	}
 }
 
@@ -4018,10 +4062,25 @@ my_glBindFramebuffer(void *context, GLenum target, GLuint framebuffer)
 
 		glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
 		    GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &kind);
-		if (kind == GL_TEXTURE) {
+		if (kind == GL_TEXTURE || kind == GL_RENDERBUFFER) {
 			glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
 			    GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
-			e->colour = (GLuint)name;
+			if (kind == GL_TEXTURE) {
+				e->colour = (GLuint)name;
+			} else {
+				/*
+				 * A renderbuffer attachImage: gave a surface: the framebuffer may
+				 * have been made before that. Draw into its stand-in texture, which
+				 * the end of the frame copies into the surface (target_to_surface()).
+				 */
+				GLuint texture = renderbuffer_texture(e, (GLuint)name);
+
+				if (texture != 0) {
+					glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+					    GL_TEXTURE_2D, texture, 0);
+					e->colour = texture;
+				}
+			}
 		}
 	}
 	EAGL_LEAVE(e, 0x1508);
@@ -4045,6 +4104,38 @@ my_glFramebufferTexture2D(void *context, GLenum target, GLenum attachment, GLenu
 }
 
 static void
+my_glFramebufferRenderbuffer(void *context, GLenum target, GLenum attachment,
+    GLenum renderbuffertarget, GLuint renderbuffer)
+{
+	struct eagl *e = context;
+	GLuint texture = renderbuffer_texture(e, renderbuffer);
+
+	EAGL_ENTER(e, 0x1540);
+	clear_now(e);
+	if (texture != 0) {
+		/* attachImage: made this renderbuffer a surface: its stand-in texture takes its place */
+		if (attachment == GL_COLOR_ATTACHMENT0 && target != GL_READ_FRAMEBUFFER) {
+			e->colour = texture;
+		}
+		if (eagl_tracing) {
+			eagl_trace("glFramebufferRenderbuffer(%#x, %#x, %#x, %u): texture %u\n", target, attachment,
+			    renderbuffertarget, renderbuffer, texture);
+		}
+		glFramebufferTexture2D(target, attachment, GL_TEXTURE_2D, texture, 0);
+	} else {
+		if (attachment == GL_COLOR_ATTACHMENT0 && target != GL_READ_FRAMEBUFFER) {
+			e->colour = 0;
+		}
+		if (eagl_tracing) {
+			eagl_trace("glFramebufferRenderbuffer(%#x, %#x, %#x, %u)\n", target, attachment,
+			    renderbuffertarget, renderbuffer);
+		}
+		glFramebufferRenderbuffer(target, attachment, renderbuffertarget, renderbuffer);
+	}
+	EAGL_LEAVE(e, 0x1540);
+}
+
+static void
 my_glDeleteFramebuffers(void *context, GLsizei n, const GLuint *framebuffers)
 {
 	struct eagl *e = context;
@@ -4058,6 +4149,29 @@ my_glDeleteFramebuffers(void *context, GLsizei n, const GLuint *framebuffers)
 	}
 	glDeleteFramebuffers(n, framebuffers);
 	EAGL_LEAVE(e, 0x1510);
+}
+
+static void
+my_glDeleteRenderbuffers(void *context, GLsizei n, const GLuint *renderbuffers)
+{
+	struct eagl *e = context;
+
+	EAGL_ENTER(e, 0x14e0);
+	for (GLsizei i = 0; i < n; i++) {
+		for (unsigned j = 0; j < e->renderbuffer_texture_count; j++) {
+			if (e->renderbuffer_textures[j].renderbuffer == renderbuffers[i]) {
+				GLuint texture = e->renderbuffer_textures[j].texture;
+
+				e->renderbuffer_textures[j] = e->renderbuffer_textures[--e->renderbuffer_texture_count];
+				/* (the stand-in is not the library's renderbuffer: it goes too, and its image with it) */
+				image_forget(e, texture);
+				glDeleteTextures(1, &texture);
+				break;
+			}
+		}
+	}
+	glDeleteRenderbuffers(n, renderbuffers);
+	EAGL_LEAVE(e, 0x14e0);
 }
 
 /* A private entry of iOS's library (CA::OGL::GLESContext::set_surface calls it); nobody else has it. */
@@ -4499,14 +4613,23 @@ my_texImageIOSurface(id self, SEL selector, IOSurfaceRef surface, unsigned long 
 	return YES;
 }
 
-/* (the "image" is the target, GL_TEXTURE_2D, and means the texture bound to it) */
+/*
+ * The image is the GL name CoreAnimation attached: a texture for a picture, a renderbuffer for a
+ * frame it draws into. iOS's library makes that name the surface's memory. Here a texture is
+ * recorded and copied out at the end of the frame; a renderbuffer is replaced, in the framebuffer
+ * that is bound, by a texture of the same size, which the same copy-out path then reaches. The
+ * old code took the *bound* texture and ignored the name, so CoreAnimation's textures (and the
+ * test's renderbuffer) never reached their surface: "texture 0, not done".
+ */
 static BOOL
-my_attachImage(id self, SEL selector, unsigned long target, IOSurfaceRef surface, BOOL inverted)
+my_attachImage(id self, SEL selector, unsigned long name, IOSurfaceRef surface, BOOL inverted)
 {
 	struct eagl *e = context_of(self);
 	static unsigned attached;
 	struct image *image;
-	GLint texture = 0;
+	GLint bound_texture = 0, bound_renderbuffer = 0;
+	GLuint texture = 0;
+	bool renderbuffer = false;
 	uint32_t pixels;
 	uint64_t began;
 
@@ -4516,14 +4639,59 @@ my_attachImage(id self, SEL selector, unsigned long target, IOSurfaceRef surface
 	}
 	eagl_enter(e, 0);
 	clear_now(e);
-	glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+	glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound_texture);
+	glGetIntegerv(GL_RENDERBUFFER_BINDING, &bound_renderbuffer);
+	/*
+	 * A name can exist as both a texture and a renderbuffer (the test's renderbuffer 1 and
+	 * CoreAnimation's first texture are both 1). The binding the caller left says which one it
+	 * means; only then the name's own type.
+	 */
+	if ((GLuint)name == (GLuint)bound_texture && glIsTexture((GLuint)name)) {
+		texture = (GLuint)name;
+	} else if ((GLuint)name == (GLuint)bound_renderbuffer && glIsRenderbuffer((GLuint)name)) {
+		renderbuffer = true;
+	} else if (glIsTexture((GLuint)name)) {
+		texture = (GLuint)name;
+	} else if (glIsRenderbuffer((GLuint)name)) {
+		renderbuffer = true;
+	} else {
+		texture = (GLuint)bound_texture;
+	}
+	if (renderbuffer) {
+		GLint width = 0, height = 0, framebuffer = 0;
+
+		/* (the name need not be the renderbuffer that is bound) */
+		glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)name);
+		glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &width);
+		glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &height);
+		glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)bound_renderbuffer);
+		if (width > 0 && height > 0) {
+			glGenTextures(1, &texture);
+			glBindTexture(GL_TEXTURE_2D, texture);
+			glTexImage2D(GL_TEXTURE_2D, 0, (GLint)internal_format(GL_RGBA, GL_BGRA), width, height, 0,
+			    GL_BGRA, GL_UNSIGNED_BYTE, NULL);
+			glBindTexture(GL_TEXTURE_2D, (GLuint)bound_texture);
+			set_renderbuffer_texture(e, (GLuint)name, texture);
+			glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
+			if (framebuffer != 0) {
+				glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)framebuffer);
+				glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+				if ((GLuint)framebuffer == e->framebuffer) {
+					e->colour = texture;
+				}
+			}
+		} else {
+			texture = 0;
+		}
+	}
 	pixels = IOSurfaceGetPixelFormat(surface);
 	/* (Galaxy S7 port: and 'b3a8', see deep_to_bgra()) */
 	bool deep = pixels == 'b3a8' && IOSurfaceGetPlaneCount(surface) == 2;
-	if (target != GL_TEXTURE_2D || texture == 0 || (pixels != 'BGRA' && pixels != 0 && !deep) ||
+	if (texture == 0 || (pixels != 'BGRA' && pixels != 0 && !deep) ||
 	    (!deep && (IOSurfaceGetBytesPerElement(surface) != 4 || IOSurfaceGetPlaneCount(surface) != 0)) ||
-	    (image = image_new(e, (GLuint)texture, surface)) == NULL) {
-		say("hakios-gl: -attachImage: target %#lx, texture %d, an IOSurface of '%.4s': not done\n", target, texture,
+	    (image = image_new(e, texture, surface)) == NULL) {
+		say("hakios-gl: -attachImage: image %#lx (%s), bound texture %d, renderbuffer %d, an IOSurface of '%.4s': not done\n",
+		    name, renderbuffer ? "renderbuffer" : "texture", bound_texture, bound_renderbuffer,
 		    (const char *)&(uint32_t){ __builtin_bswap32(pixels) });
 		return NO;
 	}
@@ -4554,10 +4722,13 @@ my_attachImage(id self, SEL selector, unsigned long target, IOSurfaceRef surface
 	 * around, to be shown): a texture that is not the surface's memory starts with what the surface holds.
 	 */
 	began = now_us();
+	/* (the library works on the bound texture; the name given need not be the one bound) */
+	glBindTexture(GL_TEXTURE_2D, texture);
 	if (surface_mirrored(e, image) || !surface_shared(e, image)) {
 		surface_changed(e, image);              /* (what it adds up to now) */
 		surface_to_texture(e, image);
 	}
+	glBindTexture(GL_TEXTURE_2D, (GLuint)bound_texture);
 	e->attaching += now_us() - began;
 	if (attached++ < 24) {
 		say("hakios-gl: -attachImage: texture %d is IOSurface %u ('%.4s' %d x %d, %zu bytes a row)%s%s\n", texture,

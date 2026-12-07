@@ -1,0 +1,82 @@
+diff --git a/bsd/dev/herolte_gl.c b/bsd/dev/herolte_gl.c
+index b13ea9c..c024ec7 100644
+--- a/bsd/dev/herolte_gl.c
++++ b/bsd/dev/herolte_gl.c
+@@ -32,8 +32,10 @@
+ int herolte_gl_env(const char *path, int pid, const char **extra, int max);
+ uint64_t herolte_gl_dyld_flags(void);
+ 
++#define HGL_DIR         "/private/var/herolte/"
+ #define HGL_TARGET      "/usr/libexec/backboardd"
+-#define HGL_SHIM        "/private/var/herolte/lib/libheroeagl.dylib"
++#define HGL_SHIM        HGL_DIR "lib/libheroeagl.dylib"
++#define HGL_DYLD_LOG    HGL_DIR "dyld.log"
+ #define HGL_MAX_LAUNCHES 2
+ #define HGL_SB_TARGET   "/System/Library/CoreServices/SpringBoard.app/SpringBoard"
+ #define HGL_SB_LIB      "/private/var/herolte/lib/libherosb.dylib"
+@@ -50,6 +52,8 @@ uint64_t herolte_gl_dyld_flags(void);
+  */
+ #define AMFI_DYLD_OUTPUT_ALLOW_AT_PATH                  (1ull << 0)
+ #define AMFI_DYLD_OUTPUT_ALLOW_PATH_VARS                (1ull << 1)
++#define AMFI_DYLD_OUTPUT_ALLOW_CUSTOM_SHARED_CACHE      (1ull << 2)
++#define AMFI_DYLD_OUTPUT_ALLOW_PRINT_VARS               (1ull << 4)
+ #define AMFI_DYLD_OUTPUT_ALLOW_FAILED_LIBRARY_INSERTION (1ull << 5)
+ 
+ static int hgl_mode = -1;
+@@ -83,7 +87,14 @@ herolte_gl_dyld_flags(void)
+ 	if (!app && (hgl_pid < 0 || proc_selfpid() != hgl_pid) && (hgl_sb_pid < 0 || proc_selfpid() != hgl_sb_pid)) {
+ 		return log;
+ 	}
++	/*
++	 * Print vars and a print file (bits 4 and 2): with DYLD_PRINT_SEARCHING=1,
++	 * DYLD_PRINT_LIBRARIES=1 and DYLD_PRINT_TO_FILE, dyld writes why an
++	 * inserted library did not load to the drop zone (HGL_DYLD_LOG) instead of
++	 * failing silently under ALLOW_FAILED_LIBRARY_INSERTION.
++	 */
+ 	return AMFI_DYLD_OUTPUT_ALLOW_AT_PATH | AMFI_DYLD_OUTPUT_ALLOW_PATH_VARS |
++	       AMFI_DYLD_OUTPUT_ALLOW_CUSTOM_SHARED_CACHE | AMFI_DYLD_OUTPUT_ALLOW_PRINT_VARS |
+ 	       AMFI_DYLD_OUTPUT_ALLOW_FAILED_LIBRARY_INSERTION | log;
+ }
+ 
+@@ -376,7 +387,7 @@ herolte_gl_env_base(const char *path, int pid, const char **extra, int max)
+ 			return 1;
+ 		}
+ 	}
+-	if (hgl_mode == 0 || path == NULL || strcmp(path, HGL_TARGET) != 0 || max < 3) {
++	if (hgl_mode == 0 || path == NULL || strcmp(path, HGL_TARGET) != 0 || max < 6) {
+ 		return 0;
+ 	}
+ 	int launch = ++hgl_launches;
+@@ -394,6 +405,10 @@ herolte_gl_env_base(const char *path, int pid, const char **extra, int max)
+ 	int n = 0;
+ 	extra[n++] = "DYLD_INSERT_LIBRARIES=" HGL_SHIM;
+ 	extra[n++] = "HERO_LOG_STDERR=1";
++	/* why an inserted library did not load (and that it did): dyld's own log in the drop zone */
++	extra[n++] = "DYLD_PRINT_SEARCHING=1";
++	extra[n++] = "DYLD_PRINT_LIBRARIES=1";
++	extra[n++] = "DYLD_PRINT_TO_FILE=" HGL_DYLD_LOG;
+ 	if (hgl_mode >= 2) {
+ 		extra[n++] = "EAGL_SHIM_DEBUG=1";
+ 	}
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 193a618..09d41c0 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -5755,7 +5755,7 @@ exec_extract_strings(struct image_params *imgp)
+ 	/* bsd/dev/herolte_gl.c: the EAGL shim for backboardd (boot-arg herogl). */
+ 	{
+ 		extern int herolte_gl_env(const char *path, int pid, const char **extra, int max);
+-		const char *extra[4];
++		const char *extra[6];
+ 		const char *herolte_path = imgp->ip_strings + strlen(EXECUTABLE_KEY);
+ 		size_t herolte_len = strlen(herolte_path);
+ 		/* Which launchd job a xpcproxy is for: its second argument, to match with its EXIT line. */
+@@ -5774,7 +5774,7 @@ exec_extract_strings(struct image_params *imgp)
+ 		}
+ 		/* posix_spawn runs this on the parent's thread: the new process is the context's. */
+ 		int n = herolte_gl_env(imgp->ip_strings + strlen(EXECUTABLE_KEY),
+-		    proc_getpid(vfs_context_proc(imgp->ip_vfs_context)), extra, 4);
++		    proc_getpid(vfs_context_proc(imgp->ip_vfs_context)), extra, 6);
+ 		if (n < 0) {
+ 			error = EPERM;          /* boot-arg heronoexec names this program */
+ 			goto bad;
