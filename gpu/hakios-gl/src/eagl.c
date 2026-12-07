@@ -4583,6 +4583,7 @@ my_texImageIOSurface(id self, SEL selector, IOSurfaceRef surface, unsigned long 
 		say("hakios-gl: -texImageIOSurface: target %#lx, texture %d: not done\n", target, texture);
 		return NO;
 	}
+	image->target = true;            /* copy out at frame end (frame_end() checks image->target) */
 	image->to = (GLenum)target;
 	image->internal = (GLenum)internal;
 	image->format = (GLenum)format;
