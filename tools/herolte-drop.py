@@ -177,14 +177,43 @@ def show_entries(entries):
         print(f'  ... and {len(entries) - len(shown)} entries of apps/')
 
 
+def write_package(tool, blob, device_size=None):
+    """Push blob to the drop zone and read it back; (first block, verified)."""
+    size = device_size or int(adb(tool, 'shell', f'blockdev --getsize64 {DEV}').strip())
+    first = size // BLOCK - LOG_BLOCKS - DROP_BLOCKS
+    local = 'herolte-drop.bin'
+    open(local, 'wb').write(blob)
+    adb(tool, 'push', local, '/tmp/drop.bin')
+    # TWRP's toybox dd rejects conv=fsync; sync the whole device afterwards.
+    adb(tool, 'shell', f'dd if=/tmp/drop.bin of={DEV} bs={BLOCK} seek={first}')
+    adb(tool, 'shell', 'sync')
+    back = adb(tool, 'shell', f'dd if={DEV} bs={BLOCK} skip={first} count={len(blob) // BLOCK} '
+                             f'2>/dev/null | sha256sum').split()[0].decode()
+    adb(tool, 'shell', 'rm /tmp/drop.bin')
+    os.remove(local)
+    return first, back == hashlib.sha256(blob).hexdigest()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('adb')
     ap.add_argument('items', nargs='*', help='DEST=SRC')
     ap.add_argument('--clear', action='store_true', help='erase the package header')
     ap.add_argument('--pack-only', metavar='OUT', help='write the package to OUT and stop (no phone)')
+    ap.add_argument('--write-only', metavar='PKG', help='write a package built earlier (no rebuild)')
     ap.add_argument('--device-size', type=int, metavar='BYTES', help='USERDATA size, when no phone is attached')
     args = ap.parse_args()
+
+    if args.write_only:
+        blob = open(args.write_only, 'rb').read()
+        magic, version, count, plen, ident = struct.unpack_from('<8sIIQQ', blob, 0)
+        if (magic != b'HERODRP1' or version != 1 or len(blob) % BLOCK or
+                len(blob) < BLOCK + plen or len(blob) - (BLOCK + plen) >= BLOCK or
+                plen > (DROP_BLOCKS - 1) * BLOCK):
+            ap.error(f'{args.write_only}: not a valid HERODRP1 package')
+        first, ok = write_package(args.adb, blob, args.device_size)
+        print(f'package {ident}: {len(blob)} bytes at block {first} -> {"verified" if ok else "MISMATCH"}')
+        sys.exit(0 if ok else 1)
 
     if args.pack_only:
         if not args.items:
@@ -209,17 +238,7 @@ def main():
     if not args.items:
         ap.error('nothing to drop')
     blob, entries, ident = pack([i.split('=', 1) for i in args.items])
-    local = 'herolte-drop.bin'
-    open(local, 'wb').write(blob)
-    adb(args.adb, 'push', local, '/tmp/drop.bin')
-    # TWRP's toybox dd rejects conv=fsync; sync the whole device afterwards.
-    adb(args.adb, 'shell', f'dd if=/tmp/drop.bin of={DEV} bs={BLOCK} seek={first}')
-    adb(args.adb, 'shell', 'sync')
-    back = adb(args.adb, 'shell', f'dd if={DEV} bs={BLOCK} skip={first} count={len(blob) // BLOCK} '
-                                  f'2>/dev/null | sha256sum').split()[0].decode()
-    adb(args.adb, 'shell', 'rm /tmp/drop.bin')
-    os.remove(local)
-    ok = back == hashlib.sha256(blob).hexdigest()
+    first, ok = write_package(args.adb, blob, size)
     show_entries(entries)
     print(f'package {ident}: {len(blob)} bytes at block {first} -> {"verified" if ok else "MISMATCH"}')
     sys.exit(0 if ok else 1)
