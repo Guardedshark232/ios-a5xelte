@@ -4674,11 +4674,12 @@ my_attachImage(id self, SEL selector, unsigned long name, IOSurfaceRef surface, 
 			set_renderbuffer_texture(e, (GLuint)name, texture);
 			glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
 			if (framebuffer != 0) {
+				/* (the test binds the FBO directly, bypassing my_glBindFramebuffer;
+				 * record it here so drawing() knows the target is drawn into) */
+				e->framebuffer = (GLuint)framebuffer;
 				glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)framebuffer);
 				glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
-				if ((GLuint)framebuffer == e->framebuffer) {
-					e->colour = texture;
-				}
+				e->colour = texture;
 			}
 		} else {
 			texture = 0;
