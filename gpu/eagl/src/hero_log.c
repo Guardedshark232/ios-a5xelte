@@ -14,7 +14,6 @@
 #include <unistd.h>
 
 /* say() is defined in eagl.c (same dylib): write a diagnostic line to stderr. */
-extern void say(const char *format, ...);
 
 static void (*klog)(const char *fmt, ...);
 static int log_fd = -1;
@@ -118,7 +117,6 @@ __attribute__((constructor)) static void hero_log_init(void) {
     klog = (void (*)(const char *, ...))find_klog();
     if (!klog) {
         note("shim: %s (pid %d): herodrm_log not found, the kernel log stays empty\n", getprogname(), getpid());
-        say("shim: %s (pid %d): herodrm_log not found, the kernel log stays empty\n", getprogname(), getpid());
         return;
     }
     int fds[2];
