@@ -538,34 +538,23 @@ Para el 8890 (kernel de Samsung `drivers/video/fbdev/exynos/decon_8890`, GPL; co
   dibuja por el shim). Después, `glwait=0` desde `gl.args` (sin recompilar) y,
   si hace falta, instrumentar la espera de `hg_mtx` en el present.
 
-## 2026-12-08 (2º intento): libOSMesa RPATH roto, shim sin carga en backboardd
+## 2026-12-08 (3er intento): libOSMesa RPATH parcheado correctamente
 
-- **Causa encontrada de que el shim no cargara en backboardd.** En `edge-klog8`:
-  `HEROLTE GL: backboardd launch 1 (pid 56): EAGL shim inserted` y AMFI policy
-  `0x37` (bits 0,1,5: permite DYLD_INSERT_LIBRARIES, @-paths, path vars y
-  inserción fallida), pero **ninguna línea `hakios-gl:` de backboardd** en el
-  klog y `shim.log` sin entradas de ese proceso. En test sí funciona (8/8
-  métodos, frame 1 dibujado). Análisis del dylib del artefacto CI:
-  `libOSMesa.8.dylib` carga `@rpath/libdrm.2.dylib` pero su `LC_RPATH` es
-  `/Users/runner/work/_temp/mesa-work/drm-standin` (ruta de la máquina de CI,
-  inexistente en el teléfono). El kernel inyecta el shim en backboardd
-  (`bsd/dev/herolte_gl.c`, parches 0245/0246), dyld resuelve
-  `libheroeagl.dylib -> libOSMesa.8.dylib -> libdrm.2.dylib`, falla en el
-  último eslabón por el RPATH roto y, con
-  `AMFI_DYLD_OUTPUT_ALLOW_FAILED_LIBRARY_INSERTION`, sigue sin el shim en
-  silencio. Test funciona porque `hero-run` enlaza `libdrm.2.dylib` directamente
-  (ya está en el scope global cuando el shim se carga).
-- **Arreglo (offline, sin recompilar):** parcheado el `LC_RPATH` de
-  `libOSMesa.8.dylib` de `/Users/runner/work/_temp/mesa-work/drm-standin` a
-  `/private/var/herolte/lib` (directa edición de bytes del Mach-O, codesign
-  deshabilitado por `cs_enforcement_disable=1` en los boot-args). Verificado
-  con `file` (sigue siendo Mach-O válido) y re-parseo del LC_RPATH.
-- **Desplegado:** `drop/lib/libOSMesa.8.dylib` reemplazado, paquete
-  `1796748854` (sha `19b610c3…`), `DROP_SHA` actualizado en
-  `deploy-software.sh`. Desplegado con `--no-boot` (no hay cambio de kernel).
-  BOOT sigue siendo `944cc634…` (`xnu-boot-gpu.img`). Batería 100 %.
-- **Siguiente:** el teléfono arrancó en iOS tras el despliegue. Ponerlo en TWRP
-  manualmente y tirar `tools/herolte-log-pull.py adb`. Buscar líneas
-  `hakios-gl:`/`shim:` de backboardd (pid nuevo) en el klog y entradas de
-  backboardd en `shim.log`. Si aparece, el shim está cargado en backboardd y
-  se puede interpretar stutter/flicker con `glwait=0` y contadores de `hg_mtx`.
+- **Primer parche (paquete 1796748854) rompió libOSMesa.8.dylib:** escribí 256
+  bytes a partir del offset del path dentro de LC_RPATH, pero cmdsize de ese
+  comando es solo 64 (8 bytes header + 56 bytes path). Sobrescribí el siguiente
+  load command y dyld reportó `malformed load command #18 of 21 ... size (0x0)
+  too small`. `edge-klog9` confirmó: `dlopen libheroeagl.dylib: Library not
+  loaded: @rpath/libOSMesa.8.dylib ... malformed load command`. Zero
+  `hakios-gl:` lines from backboardd still.
+- **Segundo parche (paquete 1796750377, sha `1d5dde65…`):** escribí el path
+  `/private/var/herolte/lib` (24 bytes) **solo dentro de los límites de
+  LC_RPATH** (cmd a cmd+cmdsize), null-terminado y relleno con ceros solo hasta
+  cmdsize-8. Verificado: `file` dice Mach-O válido, todos los 21 load commands
+  parsean correctamente, LC_RPATH = `/private/var/herolte/lib`, LC_LOAD_DYLIB
+  `@rpath/libdrm.2.dylib` presente. `DROP_SHA` actualizado en
+  `deploy-software.sh`. Desplegado con `--no-boot`. BOOT `944cc634…`.
+- **Teléfono:** arrancó en iOS con el drop parcheado. Esperando a que el usuario
+  lo ponga en TWRP para tirar `tools/herolte-log-pull.py adb` y verificar que
+  backboardd (nuevo pid) ahora tiene líneas `hakios-gl:` en el klog y entradas
+  en `shim.log`.
