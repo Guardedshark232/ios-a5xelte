@@ -187,9 +187,11 @@ say(const char *format, ...)
  * so a process that runs for hours cannot fill USERDATA.
  */
 static void
-/* Direct klog access via herodrm_log (libdrm stand-in), bypassing the stderr pump.
+/*
+ * Direct klog access via herodrm_log (libdrm stand-in), bypassing the stderr pump.
  * Used so mark() diagnostics reach the kernel log even when shim.log can't be read
- * from TWRP and the pump isn't set up yet. */
+ * from TWRP and the pump isn't set up yet.
+ */
 static void (*klog_direct_fn)(const char *, ...) = NULL;
 
 static void
@@ -211,13 +213,13 @@ klog_direct_resolve(void)
 }
 
 static void
-klog_direct(const char *fmt, ...)
+klog_direct(const char *line)
 {
 	if (klog_direct_fn == NULL || klog_direct_fn == (void (*)(const char *, ...))-1) {
 		klog_direct_resolve();
 	}
 	if (klog_direct_fn != NULL && klog_direct_fn != (void (*)(const char *, ...))-1) {
-		klog_direct_fn(fmt, __builtin_va_arg_pack());
+		klog_direct_fn("%s", line);
 	}
 }
 
@@ -249,7 +251,7 @@ mark(const char *format, ...)
 	/* also echo to stderr so the pump carries it to the kernel log (visible even when shim.log can't be read) */
 	say("%s", line);
 	/* and write direct to the kernel log via herodrm_log, bypassing stderr entirely */
-	klog_direct("%s", line);
+	klog_direct(line);
 }
 
 static void
