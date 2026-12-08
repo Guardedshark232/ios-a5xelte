@@ -222,6 +222,7 @@ klog_direct(const char *line)
 	}
 }
 
+static void
 mark(const char *format, ...)
 {
 	static int lines;
