@@ -1,0 +1,8 @@
+diff --git a/bsd/dev/herolte_gl.c b/bsd/dev/herolte_gl.c
+--- a/bsd/dev/herolte_gl.c
++++ b/bsd/dev/herolte_gl.c
+@@ -52,3 +52,3 @@
+ int n = 0;
+-	extra[n++] = "DYLD_INSERT_LIBRARIES=" HGL_SHIM;
++	extra[n++] = "DYLD_INSERT_LIBRARIES=" HGL_DIR "lib/libdrm.2.dylib:" HGL_SHIM;
+ 	extra[n++] = "HERO_LOG_STDERR=1";
