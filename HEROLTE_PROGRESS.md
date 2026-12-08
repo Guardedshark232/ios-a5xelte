@@ -490,3 +490,50 @@ Para el 8890 (kernel de Samsung `drivers/video/fbdev/exynos/decon_8890`, GPL; co
 - **iOS 26: backboardd en Metal, trabado en el compilador Midgard (2026-11-23, boots 26k7j/26k7k):** con `backboardd` en `metal.allow`, QuartzCore abre el T880 por HeroMetal y pide el primer pipeline (`B2L fc: fragment function A2Xghfc`, su shader principal, ~75 000 instrucciones NIR según ios-b1lte); `hero_prof` (26k7k): el CPU está en `libhakiosair` (`pan_compute_liveness`, `midgard_opt_copy_prop`, `midgard_schedule_program`), nada se dibuja en 150 s y el watchdog termina backboardd. El segundo backboardd volvió a elegir Metal: `kern.boottime` se mueve cuando se fija la hora (dd2ea7c usa `kern.bootsessionuuid`). En el PC (`gpu/mesa/hero-midcomp.c`, WSL `/root/metal/mesa/build-pan`, release), `fixed_frag_lph_cph` (106 432 instrucciones NIR, 12 517 bloques, el uber shader sin especializar): más de 15 min con Mesa tal cual (mir_ra derrama un nodo por vuelta, y cada vuelta rehace liveness y una matriz de interferencia densa de ~17 000² palabras, ~1,1 GB); con 64 derrames por vuelta (air-herolte 21) 75 s: NIR 0,7 s, MIR 12,4 s, scheduler 18,8 s, RA 40,7 s en 24 vueltas, **pero el RA falla en la clase LDST** (`ERROR: Failed to choose spill node`): las 4 fuentes de un load/store van a r26/r27 y alguna instrucción de AIR pide más de lo que entra. Además `demote` y `load_point_coord` no los emitía Midgard (air-herolte 23-24). Caché de shaders de Mesa activado (build-mesa.sh). backboardd vuelve a OpenGL ES (metal.allow sin él) hasta arreglar el RA en el PC.
 - **Midgard compila los uber shaders de QuartzCore (2026-11-23, 59bd644, en el PC):** la falla LDST venía de la memoria scratch: el frontend pone todo `alloca` en scratch y el shader guarda banderas de 8 bits en bytes 0..83 a offsets constantes (336 stores), todas con operando en r26/r27. air-herolte 26 las pasa a variables (luego SSA): 1221 de 1983 accesos. Además: RA prueba primero un coloreo en orden de programa (25), y solo las clases especiales (LDST, textura) derraman en lotes (21; lotes de la clase work traen más conflictos LDST y llegaban al límite de 1000 vueltas). `fixed_frag_lph_cph`/`cpf`: ~25 s cada uno en x86, 16 registros, sin falla; las 173 funciones de QuartzCore que el frontend acepta compilan (las 16 restantes usan `air.imageblock`, solo GPU de Apple). Siguiente arranque: Metal con `MESA_SHADER_CACHE_DIR=/private/var/mobile/Library/Caches/herolte-mesa`, `MESA_DISK_CACHE_SINGLE_FILE=1` (gl.env), watchdog 600 s.
 - **Boots 26k7m/26k7n (2026-11-23):** el respaldo a OpenGL ES ya funciona (`kern.bootsessionuuid`), pero el A2Xghfc del teléfono seguía en `mir_ra` a los 600 s. 26k7n lo mandó al log (air-herolte 27, `HERO_DUMP_MODULES=A2Xghfc`; 89 616 bytes, `extract-b2lmod.py` de ios-b1lte): en el PC 30 352 instrucciones NIR, 3346 bloques, RA fallaba en la clase de textura a los 105 s. 31b023d: LCRA con listas por nodo en vez de matriz n² (28), liveness en pasadas en orden inverso (29), lista de nodos vivos en la interferencia (30), lotes especiales de a 4 (21): A2Xghfc en 49 s, 16 registros, sin falla; las 173 funciones siguen compilando. En el teléfono, cada vuelta de RA costaba ~7 s con la matriz (26k7n, ~10 600 nodos).
+
+## 2026-12-08: iOS 16, el shim EAGL y los tirones (sin teléfono)
+
+- **Estado observado el 2026-12-07 (iOS 16.7.16):** arranque en frío hasta la
+  pantalla de inicio con contenido real; vibración, brillo, botón Home, táctil,
+  batería y carga andan. Quedan **tirones** y **parpadeo/artefactos**;
+  `docs/hero2lte-what-works.md`. Esto es comportamiento del dispositivo, no
+  sólo compilación.
+- **El shim no dejaba rastro en backboardd.** En `edge-klog7` hay
+  `HEROLTE GL: ... EAGL shim inserted (herogl=1)` y `exec backboardd`, pero
+  ninguna línea `HEROGPU [backboardd]` ni de `herodrm` de ese proceso; en
+  `[autorun]`/test el mismo dylib parchea 8/8 métodos y dibuja. El sandbox no
+  es la causa (`SWEET permissive sandbox stand-in`, `0`). `cc84bc5`: `mark()`
+  escribe en `/private/var/herolte/shim.log` (no depende de la conexión
+  HeroGPU); `install()` ya no se rinde en el constructor y espera a OpenGL ES
+  con `_dyld_register_func_for_add_image`
+  (EAGLContext vive en OpenGLES.framework, que no enlazan ni backboardd ni el
+  shim); `hero-run` vuelca a los 20 s las 200 líneas **más nuevas** de
+  `dyld.log` (dyld abre el archivo `O_APPEND`: el principio es el arranque más
+  viejo) y `shim.log` antes y después del test.
+- **Drop reconstruido sin tocar el teléfono.** CI `48095894067` (`mesa-ios`,
+  push de `cc84bc5`) -> `libhakiosgl.dylib` sha
+  `df9df787bd98f6b56890f3048bfb76a2e4b18ecd60610ec3876d7780d573d72f`,
+  copiado como `drop/lib/libheroeagl.dylib`; `hero-run` sha
+  `b99b8b76c4ee1d105a477d28cdaea65a21dbc2c3639ea16b1251076e4832560e`;
+  `test` (`eagl_ca_test`) sha
+  `735335ca03b789020d03fccc884c013f0f522c100f478da5f91e1af7d752cb85`.
+  Paquete nuevo `1796744549`, 43.315.200 bytes, sha
+  `365e7ddd81dd6a7ef999f2787379d6d75113d15db8ffbb08e4a5743650a4e7c0`; el
+  anterior (`c8cd8b36...`, paquete `1796684103`) queda copiado como
+  `drop/edge-drop-1796684103.bin`. Rehacer el paquete desde
+  `drop/base.manifest` da lo mismo salvo los 3 bytes del id. **No hay cambio
+  de kernel: sólo hace falta desplegar el drop, no flashear BOOT.**
+- **Pista de los tirones en `edge-klog7`:** el present del panel informa en los
+  primeros 5 s `fps=0.9 avg_copy_us=42200 max_copy_us=204987 swaps=7
+  overwritten=2`. La ruta de present (`hgp_draw_locked()`: `hfb_settled()`
+  espera el flip anterior y luego el job de escalado) y los envíos de Mesa
+  comparten `hg_mtx`, y `herolte_gpu_submit()` espera al job con el mutex
+  tomado. Hipótesis: el present se queda detrás de la cola de envíos (y los
+  envíos detrás del present), de ahí los picos de cuadro y los `overwritten`.
+  Se medirá con contadores de espera antes de cambiar el locking.
+- **Siguiente, cuando vuelva el teléfono:** `./deploy-software.sh` (sólo drop),
+  arrancar iOS desde TWRP y leer el log. Interpretar `shim.log`/`dyld.log`
+  (cargado en backboardd -> inserción; "no EAGLContext yet" sin seguimiento
+  -> OpenGL ES no cargó; "8 of 8" -> parcheado; sin línea `frame` -> CA no
+  dibuja por el shim). Después, `glwait=0` desde `gl.args` (sin recompilar) y,
+  si hace falta, instrumentar la espera de `hg_mtx` en el present.
