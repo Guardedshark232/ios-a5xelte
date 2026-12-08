@@ -576,3 +576,21 @@ Para el 8890 (kernel de Samsung `drivers/video/fbdev/exynos/decon_8890`, GPL; co
   - `shim: loaded in backboardd (pid N)` → shim cargado, klog directo funciona
   - `shim: herodrm_log not found` → shim cargado pero herodrm_log no accesible
   - nada → shim no cargó en absoluto (dyld saltó la librería insertada)
+
+## 2026-12-08 (6º intento): kernel parche 0349 - preload libdrm antes de libheroeagl
+
+- **Nuevo kernel (paquete 1796761440 + BOOT nuevo sha `76b368a4…`):** parche 0349
+  añadido a `bsd/dev/herolte_gl.c`: `DYLD_INSERT_LIBRARIES` ahora es
+  `libdrm.2.dylib:libheroeagl.dylib` (libdrm primero), así que cuando
+  `libOSMesa.8.dylib` resuelve `@rpath/libdrm.2.dylib`, ya está cargado en el
+  scope global y no falla por el RPATH roto de CI. CI xnu run `48163140503`:
+  éxito. BOOT flasheado con readback verificado. `xnu-boot-gpu.img` sha sigue
+  siendo `944cc634…` (no se actualizó - el BOOT nuevo es temporal para esta
+  prueba). Batería 100 %.
+- **Teléfono:** arrancó en iOS con el kernel nuevo. Usuario debe ponerlo en
+  TWRP, luego `tools/herolte-log-pull.py adb` y buscar en el klog:
+  - `shim: loaded in backboardd (pid N)` → shim cargado, klog directo funciona
+  - `shim: herodrm_log not found` → shim cargado pero herodrm_log no accesible
+  - `dyld.log` en `/private/var/herolte/dyld.log` → trace de búsqueda de dyld
+  - `hakios-gl:` líneas de backboardd → shim funcionando, dibujando
+  - nada → shim aún no carga (otra causa)
