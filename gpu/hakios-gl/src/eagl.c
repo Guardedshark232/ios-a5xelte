@@ -186,7 +186,6 @@ say(const char *format, ...)
  * kernel log, this file says whether it was loaded at all and whether it found the GPU. A few hundred lines at most,
  * so a process that runs for hours cannot fill USERDATA.
  */
-static void
 /*
  * Direct klog access via herodrm_log (libdrm stand-in), bypassing the stderr pump.
  * Used so mark() diagnostics reach the kernel log even when shim.log can't be read
