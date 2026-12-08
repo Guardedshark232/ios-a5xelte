@@ -24,6 +24,16 @@ int hakios_gl_surface_texture(struct hakios_gl *gl, uint32_t surface);
 void hakios_gl_surface_written(struct hakios_gl *gl, uint32_t surface);
 
 /*
+ * (Galaxy S7 port) Another process has written that surface's memory with the CPU: its cache lines are to reach
+ * memory before the GPU samples it. Unlike hakios_gl_surface_written() nothing the GPU has been told to do has to
+ * finish first: the GPU is the one that reads afterwards, and no draw of ours wrote there.
+ */
+void hakios_gl_surface_synced(struct hakios_gl *gl, uint32_t surface);
+
+/* (Galaxy S7 port) 1: the surfaces are the GPU's own memory (Panfrost up); 0: they are copied by the CPU. */
+int hakios_gl_gpu(void);
+
+/*
  * CoreAnimation draws a layer's pixels with one of ninety "functions" (a fragment shader each); these
  * are the names its Metal renderer has for them, four characters a function, in their order.
  */

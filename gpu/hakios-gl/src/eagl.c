@@ -61,6 +61,8 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <IOSurface/IOSurfaceRef.h>
+#include <fcntl.h>
+#include <mach-o/dyld.h>
 #include <mach/mach_time.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
@@ -176,6 +178,41 @@ say(const char *format, ...)
 	write(2, line, (size_t)n);
 }
 
+/*
+ * (Galaxy S7 port) A line in the drop zone's shim.log, whether or not anything else is listening. Everything say()
+ * writes reaches the kernel log only through hero_log.c's pump, which does nothing without HERO_LOG_STDERR=1 in the
+ * environment (bsd/dev/herolte_gl.c sets it for backboardd): when the window server shows no sign of the shim in the
+ * kernel log, this file says whether it was loaded at all and whether it found the GPU. A few hundred lines at most,
+ * so a process that runs for hours cannot fill USERDATA.
+ */
+static void
+mark(const char *format, ...)
+{
+	static int lines;
+	char line[256];
+	va_list ap;
+	int n, fd;
+
+	if (lines >= 400) {
+		return;
+	}
+	lines++;
+	va_start(ap, format);
+	n = vsnprintf(line, sizeof(line), format, ap);
+	va_end(ap);
+	if (n <= 0) {
+		return;
+	}
+	if (n > (int)sizeof(line) - 1) {
+		n = sizeof(line) - 1;
+	}
+	fd = open("/private/var/herolte/shim.log", O_WRONLY | O_APPEND | O_CREAT, 0644);
+	if (fd >= 0) {
+		write(fd, line, (size_t)n);
+		close(fd);
+	}
+}
+
 static void
 eagl_trace(const char *format, ...)
 {
@@ -245,6 +282,7 @@ struct image {
 	bool sums_known;                /* (Galaxy S7 port) sums[] hold what each eighth of the rows adds up to */
 	uint64_t sums[8];               /* ... rows y with y % 8 == i: one eighth is looked at a frame, see surface_changed() */
 	unsigned cleaned;               /* (Galaxy S7 port) a shared picture: the frame its caches were last cleaned for the GPU */
+	bool allocated;                 /* (Galaxy S7 port) the texture has storage of its own, made by our upload: see upload_to_texture() */
 	GLenum to, internal, format, type;
 	uint32_t plane, seed;
 	GLsizei width, height;
@@ -853,12 +891,31 @@ bgra_to_deep(const uint8_t *in, IOSurfaceRef surface, GLsizei width, GLsizei hei
 
 /* Fill a texture, which is bound, from its IOSurface, unless it is the surface. */
 static void
+upload_to_texture(struct image *image, GLenum internal, GLint width, GLint height, GLenum format, GLenum type,
+    const void *pixels)
+{
+	/*
+	 * (Galaxy S7 port) The texture's storage is made the first time and written with glTexSubImage2D after that.
+	 * glTexImage2D on a texture that already has storage of that size and format has Mesa reuse the storage but
+	 * mark it to be validated again (st_TexImage: needs_validation); a sub-image is only the pixels.
+	 */
+	if (image->allocated) {
+		glTexSubImage2D(image->to, 0, 0, 0, width, height, format, type, pixels);
+	} else {
+		glTexImage2D(image->to, 0, (GLint)internal_format(internal, format), width, height, 0, format, type, pixels);
+		image->allocated = true;
+	}
+}
+
+static void
 surface_to_texture(struct eagl *e, struct image *image)
 {
 	if (image->deep) {              /* (Galaxy S7 port) */
 		uint8_t *pixels = malloc((size_t)image->width * (size_t)image->height * 4);
 
-		if (pixels != NULL && IOSurfaceLock(image->surface, kIOSurfaceLockReadOnly, NULL) == 0) {
+		if (pixels != NULL && IOSurfaceGetBaseAddressOfPlane(image->surface, 0) != NULL &&
+		    IOSurfaceGetBaseAddressOfPlane(image->surface, 1) != NULL &&
+		    IOSurfaceLock(image->surface, kIOSurfaceLockReadOnly, NULL) == 0) {
 			GLint alignment = 4, row_length = 0;
 
 			deep_to_bgra(image->surface, pixels, image->width, image->height, image->invert);
@@ -867,8 +924,7 @@ surface_to_texture(struct eagl *e, struct image *image)
 			glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
 			glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 			glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-			glTexImage2D(GL_TEXTURE_2D, 0, (GLint)internal_format(GL_BGRA, GL_BGRA), image->width, image->height, 0, GL_BGRA,
-			    GL_UNSIGNED_BYTE, pixels);
+			upload_to_texture(image, GL_BGRA, image->width, image->height, GL_BGRA, GL_UNSIGNED_BYTE, pixels);
 			glPixelStorei(GL_UNPACK_ROW_LENGTH, row_length);
 			glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
 			image->seed = IOSurfaceGetSeed(image->surface);
@@ -894,6 +950,11 @@ surface_to_texture(struct eagl *e, struct image *image)
 		return;
 	}
 	base = planar ? IOSurfaceGetBaseAddressOfPlane(surface, image->plane) : IOSurfaceGetBaseAddress(surface);
+	if (base == NULL) {
+		/* (Galaxy S7 port) no memory to take the pixels from: leaving the texture as it is beats wiping it */
+		IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+		return;
+	}
 	if ((image->invert || alpha_first) && (flipped = calloc(row, (size_t)image->height)) != NULL) {
 		for (GLsizei y = 0; y < image->height; y++) {
 			const uint8_t *from = base + row * (size_t)(image->invert ? image->height - 1 - y : y);
@@ -931,8 +992,7 @@ surface_to_texture(struct eagl *e, struct image *image)
 			    base[0], base[1], base[2], base[3], (unsigned long long)sum);
 		}
 	}
-	glTexImage2D(image->to, 0, (GLint)internal_format(image->internal, image->format), image->width, image->height, 0,
-	    image->format, image->type, base);
+	upload_to_texture(image, image->internal, image->width, image->height, image->format, image->type, base);
 	glPixelStorei(GL_UNPACK_ROW_LENGTH, row_length);
 	glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
 	if (!image->target && ((image->width == image->height && image->width >= 100 && image->width <= 200) || image->width >= 900)) {
@@ -997,7 +1057,7 @@ target_to_surface(struct eagl *e, struct image *image)
 {
 	IOSurfaceRef surface = image->surface;
 	size_t row = IOSurfaceGetBytesPerRow(surface);
-	uint8_t *base;
+	uint8_t *base, *flipped;
 
 	image->drawn = false;
 	if (image->mirror != 0) {
@@ -1059,6 +1119,21 @@ target_to_surface(struct eagl *e, struct image *image)
 		glPixelStorei(GL_PACK_ALIGNMENT, 4);
 		if (!image->invert) {
 			glReadPixels(0, 0, image->width, image->height, GL_BGRA, GL_UNSIGNED_BYTE, base);
+		} else if ((flipped = malloc(row)) != NULL) {
+			/*
+			 * (Galaxy S7 port) One read, then the rows turned round in memory. A read for every row was one
+			 * round trip through the driver a row, 1334 of them for the display's picture.
+			 */
+			glReadPixels(0, 0, image->width, image->height, GL_BGRA, GL_UNSIGNED_BYTE, base);
+			for (GLsizei y = 0; y < image->height / 2; y++) {
+				uint8_t *top = base + row * (size_t)(image->height - 1 - y);
+				uint8_t *bottom = base + row * (size_t)y;
+
+				memcpy(flipped, bottom, row);
+				memcpy(bottom, top, row);
+				memcpy(top, flipped, row);
+			}
+			free(flipped);
 		} else {
 			for (GLsizei y = 0; y < image->height; y++) {
 				glReadPixels(0, y, image->width, 1, GL_BGRA, GL_UNSIGNED_BYTE, base + row * (size_t)(image->height - 1 - y));
@@ -1343,6 +1418,12 @@ frame_end(struct eagl *e, bool finished)
 	after = now_us();
 	e->in_frame = false;
 	e->frames++;
+	if (e->frames == 1 || e->frames % 600 == 0) {
+		/* (Galaxy S7 port) the frame is real and this process is drawing with the shim: in the log even if stderr is not */
+		mark("shim: frame %u in %s: %u draws, %u GL calls, %llu us; %u in place, %u copied, %u refilled; %s\n", e->frames,
+		    getprogname(), e->draws, e->calls, after - e->began, in_place, copied, e->uploads,
+		    hakios_gl_gpu() ? "the GPU's memory" : "no GPU (the CPU's)");
+	}
 	if (latency_lines) {
 		/* "tl: g FRAME began US ended US DRAWS": microseconds of mach_absolute_time (tools/latency.py) */
 		say("tl: g %u began %llu ended %llu %u\n", e->frames, e->began, after, e->draws);
@@ -1500,7 +1581,12 @@ shared_picture_fresh(struct eagl *e, struct image *image)
 	if (seed == image->seed && image->cleaned != 0 && e->frames + 1 - image->cleaned < shared_clean_every) {
 		return;
 	}
-	hakios_gl_surface_written(e->gl, IOSurfaceGetID(image->surface));
+	/*
+	 * (Galaxy S7 port) Only the cache lines have to reach memory: the GPU reads next, and no draw of ours wrote
+	 * there (hakios_gl_surface_synced() rather than hakios_gl_surface_written(), whose st_finish() waited for the
+	 * GPU in the middle of every frame that drew with such a picture).
+	 */
+	hakios_gl_surface_synced(e->gl, IOSurfaceGetID(image->surface));
 	if (shared_cleans++ < 20) {
 		say("hakios-gl: texture %u is surface %u's memory, drawn into elsewhere (seed %u, was %u): its caches cleaned for "
 		    "the GPU\n", image->texture, IOSurfaceGetID(image->surface), seed, image->seed);
@@ -3878,7 +3964,12 @@ my_glTexImage2D(void *context, GLenum target, GLint level, GLint internal, GLsiz
 	}
 	clear_now(e);
 	if (target == GL_TEXTURE_2D && e->unit < 8) {
+		struct image *image;
+
 		group_forget(e, e->bound[e->unit]);
+		if (level == 0 && (image = image_of(e, e->bound[e->unit])) != NULL) {
+			image->allocated = false;       /* (new storage: the next upload makes it with glTexImage2D again) */
+		}
 	}
 	uint64_t began = slow_calls_us != 0 ? now_us() : 0;
 	glTexImage2D(target, level, (GLint)internal_format((GLenum)internal, format), width, height, border, format, type, pixels);
@@ -4469,10 +4560,12 @@ my_initWithAPI(id self, SEL selector, unsigned long api, id properties)
 	}
 	if (api < 2 || api > 3 || place == sizeof(contexts) / sizeof(contexts[0]) || (e = calloc(1, sizeof(*e))) == NULL) {
 		say("hakios-gl: no context of API %lu\n", api);
+		mark("shim: no context of API %lu in %s\n", api, getprogname());
 		return nil;
 	}
 	if ((e->gl = hakios_gl_create((int)api)) == NULL || !hakios_gl_make_current(e->gl)) {
 		say("hakios-gl: %s gives no OpenGL ES %lu context\n", hakios_gl_library(), api);
+		mark("shim: %s gives no OpenGL ES %lu context in %s\n", hakios_gl_library(), api, getprogname());
 		free(e);
 		return nil;
 	}
@@ -4485,6 +4578,8 @@ my_initWithAPI(id self, SEL selector, unsigned long api, id properties)
 	say("hakios-gl: an OpenGL ES %lu context for CoreAnimation, by %s: %s; %s; shaders %s\n", api, hakios_gl_library(),
 	    (const char *)glGetString(GL_VERSION), (const char *)glGetString(GL_RENDERER),
 	    (const char *)glGetString(GL_SHADING_LANGUAGE_VERSION));
+	mark("shim: context %lu in %s: %s; %s\n", api, getprogname(), (const char *)glGetString(GL_VERSION),
+	    (const char *)glGetString(GL_RENDERER));
 	return self;
 }
 
@@ -4813,9 +4908,16 @@ display_waits(void)
 	return waits;
 }
 
-__attribute__((constructor)) static void
-install(void)
+/*
+ * (Galaxy S7 port) The EAGLContext methods, replaced as soon as the class exists. It lives in OpenGLES.framework,
+ * which neither backboardd nor this library links: if QuartzCore loads it after this library is inserted, the
+ * constructor is too early for objc_getClass(). dyld calls this for every image it adds (and for those already added
+ * when it is registered), which is how ca_server_hook.c waits for QuartzCore on iOS 18.
+ */
+static void
+patch_methods(void)
 {
+	static int done;
 	static const struct {
 		const char *name;
 		IMP ours;
@@ -4831,10 +4933,52 @@ install(void)
 	};
 	Class class = objc_getClass("EAGLContext");
 	unsigned replaced = 0;
+
+	if (done || class == Nil) {
+		return;
+	}
+	done = 1;
+	for (unsigned i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
+		SEL selector = sel_registerName(methods[i].name);
+		Method method = class_getInstanceMethod(class, selector);
+
+		if (method == NULL) {
+			say("hakios-gl: EAGLContext has no -%s\n", methods[i].name);
+			continue;
+		}
+		say("hakios-gl: -[EAGLContext %s] (%s) replaced\n", methods[i].name, method_getTypeEncoding(method));
+		if (method == class_getInstanceMethod(class_getSuperclass(class), selector)) {
+			/* inherited: the class gets one of its own, the one it inherits is everybody's */
+			class_addMethod(class, selector, methods[i].ours, method_getTypeEncoding(method));
+		} else {
+			method_setImplementation(method, methods[i].ours);
+		}
+		replaced++;
+	}
+	say("hakios-gl: %u of %zu methods of EAGLContext are ours; OpenGL ES by %s\n", replaced,
+	    sizeof(methods) / sizeof(methods[0]), hakios_gl_library());
+	mark("shim: %u of %zu EAGLContext methods are ours in %s (pid %d)\n", replaced,
+	    sizeof(methods) / sizeof(methods[0]), getprogname(), getpid());
+}
+
+static void
+on_image(const struct mach_header *header, intptr_t slide)
+{
+	(void)header;
+	(void)slide;
+	patch_methods();        /* (does nothing until EAGLContext exists) */
+}
+
+__attribute__((constructor)) static void
+install(void)
+{
 	char arguments[1024] = "";
 	size_t size = sizeof(arguments) - 1;
 	const char *argument;
 
+	/* (Galaxy S7 port) whether this loads at all, before anything that can fail: see mark() */
+	mark("shim: loaded in %s (pid %d); HERO_LOG_STDERR %s, DYLD_INSERT_LIBRARIES %s\n", getprogname(), getpid(),
+	    getenv("HERO_LOG_STDERR") != NULL ? "set" : "unset", getenv("DYLD_INSERT_LIBRARIES") != NULL ? "set" : "unset");
 	/* the kernel's boot-args are where a run is told things */
 	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0) {
 		/* (Galaxy S7 port) and the drop zone's gl.args, one line: the boot line has room for no more */
@@ -4952,27 +5096,9 @@ install(void)
 		}
 	}
 
-	if (class == Nil) {
-		say("hakios-gl: this program has no EAGLContext: nothing to do\n");
-		return;
+	if (objc_getClass("EAGLContext") == Nil) {
+		say("hakios-gl: this program has no EAGLContext yet: waiting for OpenGL ES\n");
+		mark("shim: no EAGLContext yet in %s (pid %d); waiting for it\n", getprogname(), getpid());
 	}
-	for (unsigned i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
-		SEL selector = sel_registerName(methods[i].name);
-		Method method = class_getInstanceMethod(class, selector);
-
-		if (method == NULL) {
-			say("hakios-gl: EAGLContext has no -%s\n", methods[i].name);
-			continue;
-		}
-		say("hakios-gl: -[EAGLContext %s] (%s) replaced\n", methods[i].name, method_getTypeEncoding(method));
-		if (method == class_getInstanceMethod(class_getSuperclass(class), selector)) {
-			/* inherited: the class gets one of its own, the one it inherits is everybody's */
-			class_addMethod(class, selector, methods[i].ours, method_getTypeEncoding(method));
-		} else {
-			method_setImplementation(method, methods[i].ours);
-		}
-		replaced++;
-	}
-	say("hakios-gl: %u of %zu methods of EAGLContext are ours; OpenGL ES by %s\n", replaced,
-	    sizeof(methods) / sizeof(methods[0]), hakios_gl_library());
+	_dyld_register_func_for_add_image(on_image);
 }

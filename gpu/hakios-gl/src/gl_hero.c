@@ -31,6 +31,7 @@ extern void glGetIntegerv(unsigned name, int *value);
 extern int OSMesaSweetActive(void);
 extern int OSMesaSweetAttachDirect(unsigned name, uint32_t surface_id);
 extern void OSMesaSweetDirectSync(uint32_t surface_id);
+extern void OSMesaSweetWrapSync(uint32_t surface_id);
 
 #define WINDOW  16
 
@@ -105,4 +106,24 @@ hakios_gl_surface_written(struct hakios_gl *gl, uint32_t surface)
 	if (OSMesaSweetActive()) {
 		OSMesaSweetDirectSync(surface);
 	}
+}
+
+/*
+ * Another process wrote the surface with the CPU (eagl.c, shared_picture_fresh()): clean the CPU's cache lines so
+ * the GPU reads what was written. No wait here -- the GPU is about to read, and the draws of ours that came before
+ * do not write to that memory (the texture is the surface's memory, sampled).
+ */
+void
+hakios_gl_surface_synced(struct hakios_gl *gl, uint32_t surface)
+{
+	(void)gl;
+	if (OSMesaSweetActive()) {
+		OSMesaSweetWrapSync(surface);
+	}
+}
+
+int
+hakios_gl_gpu(void)
+{
+	return OSMesaSweetActive();
 }

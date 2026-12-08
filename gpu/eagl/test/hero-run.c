@@ -1240,6 +1240,81 @@ haptics_probe(__unused void *unused)
    return NULL;
 }
 
+/*
+ * What dyld and the shim wrote about themselves, into the kernel log: the drop zone is inside the iOS volume, which
+ * TWRP cannot read, and the shim's own weather report was empty for backboardd in edge-klog7. dyld.log (patches
+ * 0347) says whether the inserted shim loaded at all; shim.log (eagl.c) says what happened after that.
+ *
+ * Both files are only ever appended to (dyld opens its print file with O_APPEND, and every shim process appends), so
+ * the newest lines are at the end. dyld's search list would fill the kernel log, so only the lines about the drop
+ * zone or an error are kept; of those the newest max_lines are written down. The end of the file is looked at first,
+ * so a log that has grown over many boots costs no more than the last 32 MiB.
+ */
+#define DUMP_NEWEST 256                 /* (the newest matching lines kept for a log read from its end) */
+#define DUMP_TAIL (32L * 1024 * 1024)   /* (how much of the end of such a log is looked at) */
+static void
+dump_report(const char *path, const char *tag, long max_lines, int drop_only, int newest)
+{
+   static char kept[DUMP_NEWEST][700];
+   FILE *f = fopen(path, "r");
+   char line[700];
+   long size = -1, n = 0, matches = 0, kept_count = 0, kept_at = 0;
+
+   if (f == NULL) {
+      herodrm_log("hero-run: %s: not there (errno %d)", path, errno);
+      return;
+   }
+   if (max_lines > DUMP_NEWEST)
+      max_lines = DUMP_NEWEST;
+   if (max_lines < 1)
+      max_lines = 1;
+   if (newest) {
+      if (fseek(f, 0, SEEK_END) == 0)
+         size = ftell(f);
+      if (size > DUMP_TAIL) {
+         if (fseek(f, size - DUMP_TAIL, SEEK_SET) != 0 || fgets(line, sizeof(line), f) == NULL) {
+            /* (a cut first line) */
+            fclose(f);
+            return;
+         }
+      } else if (fseek(f, 0, SEEK_SET) != 0) {
+         fclose(f);
+         return;
+      }
+   } else {
+      fseek(f, 0, SEEK_SET);
+   }
+   while (fgets(line, sizeof(line), f) != NULL) {
+      line[strcspn(line, "\r\n")] = 0;
+      if (drop_only && strstr(line, "herolte") == NULL && strstr(line, "hakios") == NULL &&
+          strstr(line, "heroeagl") == NULL && strstr(line, "Library not loaded") == NULL &&
+          strstr(line, "Symbol not found") == NULL && strstr(line, "image not found") == NULL &&
+          strstr(line, "no suitable") == NULL && strstr(line, "inserted") == NULL &&
+          strstr(line, "INSERT") == NULL && strstr(line, "not allowed") == NULL &&
+          strstr(line, "not valid") == NULL) {
+         continue;
+      }
+      matches++;
+      if (newest) {
+         snprintf(kept[kept_at], sizeof(kept[0]), "%s", line);
+         kept_at = (kept_at + 1) % max_lines;
+         if (kept_count < max_lines)
+            kept_count++;
+      } else if (n < max_lines) {
+         herodrm_log("| %s: %s", tag, line);
+         n++;
+      }
+   }
+   if (newest) {
+      for (long i = 0; i < kept_count; i++) {
+         herodrm_log("| %s: %s", tag, kept[(kept_at - kept_count + i + max_lines) % max_lines]);
+         n++;
+      }
+   }
+   fclose(f);
+   herodrm_log("hero-run: %s: %ld of %ld matching lines written down", tag, n, matches);
+}
+
 int
 main(int main_argc, char **main_argv)
 {
@@ -1279,6 +1354,8 @@ main(int main_argc, char **main_argv)
       pthread_detach(devices);
    sleep(20);
    load_env();
+   dump_report(DROP_DIR "dyld.log", "dyld", 200, 1, 1);
+   dump_report(DROP_DIR "shim.log", "shim", 60, 0, 1);
    posix_spawn_file_actions_t fa;
    posix_spawn_file_actions_init(&fa);
    posix_spawn_file_actions_addopen(&fa, 1, OUT, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -1324,6 +1401,8 @@ main(int main_argc, char **main_argv)
    else
       herodrm_log("hero-run: test exited with %d after %.1f s", WEXITSTATUS(status),
                   (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9);
+   /* (the shim's frame lines: backboardd has drawn by now, if it is drawing at all) */
+   dump_report(DROP_DIR "shim.log", "shim", 40, 0, 1);
    if (census > 0) {
       /* Line by line as they come: the phone may go to TWRP before the child ends. */
       int census_status = 0;
