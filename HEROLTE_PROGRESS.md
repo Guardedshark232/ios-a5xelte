@@ -537,3 +537,35 @@ Para el 8890 (kernel de Samsung `drivers/video/fbdev/exynos/decon_8890`, GPL; co
   -> OpenGL ES no cargó; "8 of 8" -> parcheado; sin línea `frame` -> CA no
   dibuja por el shim). Después, `glwait=0` desde `gl.args` (sin recompilar) y,
   si hace falta, instrumentar la espera de `hg_mtx` en el present.
+
+## 2026-12-08 (2º intento): libOSMesa RPATH roto, shim sin carga en backboardd
+
+- **Causa encontrada de que el shim no cargara en backboardd.** En `edge-klog8`:
+  `HEROLTE GL: backboardd launch 1 (pid 56): EAGL shim inserted` y AMFI policy
+  `0x37` (bits 0,1,5: permite DYLD_INSERT_LIBRARIES, @-paths, path vars y
+  inserción fallida), pero **ninguna línea `hakios-gl:` de backboardd** en el
+  klog y `shim.log` sin entradas de ese proceso. En test sí funciona (8/8
+  métodos, frame 1 dibujado). Análisis del dylib del artefacto CI:
+  `libOSMesa.8.dylib` carga `@rpath/libdrm.2.dylib` pero su `LC_RPATH` es
+  `/Users/runner/work/_temp/mesa-work/drm-standin` (ruta de la máquina de CI,
+  inexistente en el teléfono). El kernel inyecta el shim en backboardd
+  (`bsd/dev/herolte_gl.c`, parches 0245/0246), dyld resuelve
+  `libheroeagl.dylib -> libOSMesa.8.dylib -> libdrm.2.dylib`, falla en el
+  último eslabón por el RPATH roto y, con
+  `AMFI_DYLD_OUTPUT_ALLOW_FAILED_LIBRARY_INSERTION`, sigue sin el shim en
+  silencio. Test funciona porque `hero-run` enlaza `libdrm.2.dylib` directamente
+  (ya está en el scope global cuando el shim se carga).
+- **Arreglo (offline, sin recompilar):** parcheado el `LC_RPATH` de
+  `libOSMesa.8.dylib` de `/Users/runner/work/_temp/mesa-work/drm-standin` a
+  `/private/var/herolte/lib` (directa edición de bytes del Mach-O, codesign
+  deshabilitado por `cs_enforcement_disable=1` en los boot-args). Verificado
+  con `file` (sigue siendo Mach-O válido) y re-parseo del LC_RPATH.
+- **Desplegado:** `drop/lib/libOSMesa.8.dylib` reemplazado, paquete
+  `1796748854` (sha `19b610c3…`), `DROP_SHA` actualizado en
+  `deploy-software.sh`. Desplegado con `--no-boot` (no hay cambio de kernel).
+  BOOT sigue siendo `944cc634…` (`xnu-boot-gpu.img`). Batería 100 %.
+- **Siguiente:** el teléfono arrancó en iOS tras el despliegue. Ponerlo en TWRP
+  manualmente y tirar `tools/herolte-log-pull.py adb`. Buscar líneas
+  `hakios-gl:`/`shim:` de backboardd (pid nuevo) en el klog y entradas de
+  backboardd en `shim.log`. Si aparece, el shim está cargado en backboardd y
+  se puede interpretar stutter/flicker con `glwait=0` y contadores de `hg_mtx`.
