@@ -211,6 +211,8 @@ mark(const char *format, ...)
 		write(fd, line, (size_t)n);
 		close(fd);
 	}
+	/* also echo to stderr so the pump carries it to the kernel log (visible even when shim.log can't be read) */
+	say("%s", line);
 }
 
 static void
