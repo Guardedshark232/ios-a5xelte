@@ -558,3 +558,20 @@ Para el 8890 (kernel de Samsung `drivers/video/fbdev/exynos/decon_8890`, GPL; co
   lo ponga en TWRP para tirar `tools/herolte-log-pull.py adb` y verificar que
   backboardd (nuevo pid) ahora tiene líneas `hakios-gl:` en el klog y entradas
   en `shim.log`.
+
+## 2026-12-08 (4º intento): diagnóstico mark()->say() en klog
+
+- **Añadido diagnóstico klog-visible:** `mark()` en `gpu/hakios-gl/src/eagl.c`
+  ahora también llama `say()` (escribe a stderr → pump → klog vía herodrm_log).
+  Así, si el shim carga en backboardd y el pump funciona, veremos
+  `"shim: loaded in backboardd (pid N)..."` en el klog aunque no podamos leer
+  `shim.log` desde TWRP (el kernel de TWRP no soporta hfsplus, no se puede
+  montar la raíz de iOS). `say()` existe en `libhakiosgl.dylib` (hg_eagl.o) que
+  es el dylib desplegado como `libheroeagl.dylib`.
+- **CI build 6f21197:** éxito. Paquete `1796759032` (sha `b2e9df4f…`), desplegado
+  con `--no-boot`. Batería 100 %.
+- **Teléfono:** arrancó en iOS con el shim diagnóstico. Usuario debe ponerlo en
+  TWRP manualmente, luego `tools/herolte-log-pull.py adb` y buscar en el klog:
+  - `backboardd: shim: loaded in backboardd (pid N)` → shim cargado, pump funciona
+  - `backboardd: shim: herodrm_log not found` → shim cargado pero pump falló
+  - nada de backboardd → shim no cargó (dyld falló silenciosamente)
