@@ -222,10 +222,42 @@ klog_direct(const char *line)
 	}
 }
 
+/*
+ * (Galaxy S7 port) A marker no FILE, stderr or HeroGPU connection can lose: the kernel's AMFI
+ * policy for HEROLTE GL (bsd/kern/sweet_amfi.c) answers __mac_syscall("AMFI", 90, ...) for this
+ * process and prints the input flags. dyld's own calls pass 0; a value that starts with HGL_AMFI
+ * is ours: "SWEET AMFI: dyld policy for pid N: input 0x48474c01 -> 0x37" in the kernel log then
+ * says the shim's constructor ran in that process even when shim.log is unreadable and
+ * herodrm_log cannot reach the GPU. The number after HGL_AMFI is the stage (see amfi_stage()).
+ */
+#define HGL_AMFI_STAGE 0x48474c00ull    /* HGL\0 */
+static int (*amfi_syscall_fn)(const char *, int, void *);
+
+static void
+amfi_stage(uint64_t stage)
+{
+	struct {
+		uint64_t input_flags;
+		uint64_t output;
+	} args;
+	uint64_t flags = 0;
+
+	if (amfi_syscall_fn == NULL) {
+		amfi_syscall_fn = (int (*)(const char *, int, void *))dlsym(RTLD_DEFAULT, "__mac_syscall");
+		if (amfi_syscall_fn == NULL) {
+			return;
+		}
+	}
+	args.input_flags = HGL_AMFI_STAGE | (stage & 0xff);
+	args.output = (uint64_t)(uintptr_t)&flags;
+	amfi_syscall_fn("AMFI", 90, &args);
+}
+
 static void
 mark(const char *format, ...)
 {
 	static int lines;
+	static int marked;
 	char line[256];
 	va_list ap;
 	int n, fd;
@@ -234,6 +266,10 @@ mark(const char *format, ...)
 		return;
 	}
 	lines++;
+	if (!marked) {
+		marked = 1;
+		amfi_stage(1);          /* the constructor is running */
+	}
 	va_start(ap, format);
 	n = vsnprintf(line, sizeof(line), format, ap);
 	va_end(ap);
@@ -5000,6 +5036,7 @@ patch_methods(void)
 	    sizeof(methods) / sizeof(methods[0]), hakios_gl_library());
 	mark("shim: %u of %zu EAGLContext methods are ours in %s (pid %d)\n", replaced,
 	    sizeof(methods) / sizeof(methods[0]), getprogname(), getpid());
+	amfi_stage(2);          /* EAGLContext existed and its methods are ours */
 }
 
 static void
@@ -5142,4 +5179,5 @@ install(void)
 		mark("shim: no EAGLContext yet in %s (pid %d); waiting for it\n", getprogname(), getpid());
 	}
 	_dyld_register_func_for_add_image(on_image);
+	amfi_stage(3);          /* the constructor finished */
 }
