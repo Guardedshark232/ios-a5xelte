@@ -628,3 +628,22 @@ Para el 8890 (kernel de Samsung `drivers/video/fbdev/exynos/decon_8890`, GPL; co
   entorno presente + `copyout 0` -> dyld ignora las variables por otra
   política (p. ej. binario restringido), no por el kernel; entorno ausente ->
   bug de inyección/copyout; `copyout != 0` -> arreglar el ABI del hook.
+
+## 2026-12-11 (8º intento): la causa es el modo 0744 del drop zone
+
+- **La prueba con nombre `backboardd` funcionó.** `test` es un script `#!`
+  cuyo intérprete es `/private/var/herolte/backboardd` (copia de heroenvdump):
+  el kernel le da `p_comm = backboardd`, el hook AMFI responde `0x37` y dyld
+  1066 carga `libdrm.2.dylib` y `libheroeagl.dylib` desde `test.env` (10 KB de
+  `dyld-test.log`; `shim: loaded in backboardd (pid 212)`). dyld y el hook
+  AMFI no son el problema, y el entorno inyectado por el kernel tampoco (0350
+  confirma `copyout 0` y las 12 cadenas en la pila).
+- **Causa real: `/private/var/herolte` es 0744 root:wheel.** backboardd corre
+  como `mobile` (UserName en com.apple.backboardd.plist), así que no puede
+  atravesar el directorio: dyld no puede leer el shim ni abrir `dyld.log`, y
+  ambos fallos son silenciosos (stderr a /dev/null). El `test` de pid 212
+  funciona porque corre como root. `chmod` de la carpeta a 0755 es el arreglo.
+- **`tools/ios/herochmod.c`:** se ejecuta como `test` (root) desde hero-run,
+  hace `chmod 0755` del drop zone y `0666` de los logs; con
+  `HERO_RESTART_BACKBOARD=1` mata backboardd para que launchd lo relance con
+  el shim en el mismo arranque. El cambio queda en el journal de HFS+.
