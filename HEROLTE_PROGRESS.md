@@ -763,3 +763,29 @@ Para el 8890 (kernel de Samsung `drivers/video/fbdev/exynos/decon_8890`, GPL; co
   `wrap refused` en el klog.
 - **BOOT de vuelta atrás:** `xnu-boot-gpu2.img` (sha `6279e0ff…`, kernel sin
   0351) sigue en el repo local y es el que se restauró tras el fallo.
+
+## 2026-12-11 (13º intento): 0351 funciona (0 refusals); el tacto murió por el APM
+
+- **El parche 0351 hace lo que debía:** en el arranque de `xnu-boot-0351b.img`
+  hay **0 `wrap refused`** en el klog (antes 21 576) y los resúmenes del shim
+  pasan a `0 textures refilled from IOSurfaces (0 KB)`: las máscaras A008 se
+  usan zero-copy. El compositor siguió dibujando hasta el final (frame 2280,
+  9-43 fps) y no hay panic ni crash de `backboardd`.
+- **El "congelado" era el táctil, no el render.** El usuario podía sacar el
+  menú de apagado con el botón físico pero no deslizarlo. El klog lo confirma:
+  no hay eventos táctiles, sólo `A5XELTE KEYS` (power/volumen).
+- **Causa: el APM no responde en este arranque.**
+  `HEROLTE APM: no answer: tx=0x1 rxirq=0 status=0x1` →
+  `HEROLTE APM: S2MPS16 read failed` → `HEROLTE TOUCH: no supply; stopping`.
+  También fallan el PMIC del háptico y la lectura PMIC del GPU. El SRAM del
+  APM sale con basura (`0084c846 c5805048 …`) en vez de la imagen inicial
+  (`00004000 0000009d …`), señal de que el M3 quedó corriendo/desincronizado
+  del arranque negro anterior (0351 con cmdline vacía) y el reset forzado no
+  lo reinició.
+- **No es 0351:** el probe del APM y del táctil ocurre antes de userspace y
+  antes de que exista ningún wrap; los klogs que funcionan muestran
+  `HEROLTE TOUCH: powered: GPF1 dat=0x3`, `device id ac a5 52`, y en este no
+  se llega ahí. TWRP sí tiene tacto porque usa su propio driver/PMIC.
+- **Prueba siguiente:** apagado completo (no reboot) para resetear el APM;
+  luego TWRP → iOS con el mismo BOOT 0351b. Si el tacto vuelve, queda
+  confirmado el estado del APM; si no, revertir 0351 y comparar.
