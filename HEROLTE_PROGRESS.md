@@ -708,3 +708,34 @@ Para el 8890 (kernel de Samsung `drivers/video/fbdev/exynos/decon_8890`, GPL; co
   se neutraliza `test.env` (sin `DYLD_INSERT_LIBRARIES`) y se reescribe el
   paquete; el `test`/`backboardd` (heroenvdump) se mantienen como
   diagnóstico. Falta la valoración visual del usuario (fluidez, parpadeo).
+
+## 2026-12-11 (11º intento): launch 1 ya carga el shim; kernel 0351
+
+- **Sin kill, el shim entra en launch 1.** Paquete `1797020517` (sólo cambia
+  `test.env`, 18 bytes, sin `DYLD_INSERT_LIBRARIES`; readback verificado).
+  Klog: `HEROLTE GL: backboardd launch 1 (pid 56)` y, sin ningún
+  `EXIT backboardd`/relanzamiento, `shim: loaded in backboardd (pid 56)`,
+  `8 of 8 EAGLContext methods are ours`, `context 3 ... Mali-T880
+  (Panfrost)`. El modo 0755 del drop zone persiste entre arranques.
+- **El parpadeo de la barra superior sigue sin reinicio** (usuario: "still
+  happening when swiping"), así que no era el kill: es la ruta de texturas.
+- **21 576 `wrap refused` en el arranque anterior, todos iguales.** El
+  tamaño es exactamente `bpr*(height-1) + width*bpe` (sin relleno tras la
+  última fila), y el kernel exigía `bpr*height`. El 94 % son `A008`
+  (máscaras alfa de la barra de estado: reloj, batería, iconos), más BGRA y
+  LA08. Cada una caía al camino de subida por CPU en vez de zero-copy.
+- **Parche `0351-sweetsurface-wrap-last-row.patch`:** acepta esa asignación
+  (mínimo `shown = bpr*(h-1) + w*bpe`) y mapea la última fila completa
+  (`max(used, allocSize)`), para que ningún muestreo lea fuera de la
+  superficie. CI xnu run `48868928681`: éxito; la cadena nueva
+  `(last row ends %llu, full %llu)` está en el kernel (`sha256
+  236fd9ba…f820`).
+- **BOOT nuevo `4ad290003a39c6ee…` (18 321 424 bytes, cabe en los
+  41 943 040):** `backup/edge/boot-stock.img` + `xnu_boot.Image` +
+  `mkpayload.py` con la misma línea de 603 caracteres y `herolte.adt` del
+  BOOT anterior (`xnu-boot-gpu2.img`, sha `6279e0ff…`, conservado como
+  vuelta atrás). Escrito en BOOT (sólo BOOT), `sync`, readback de los
+  40 MiB y `cmp` de los 18 321 424 bytes: coincide.
+- **Pendiente:** arrancar, comprobar si desaparece el ruido de la barra al
+  deslizar, y leer el klog para ver cuántos `wrap refused` quedan (deberían
+  ser 0 para estas máscaras).
