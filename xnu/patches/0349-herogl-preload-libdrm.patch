@@ -1,8 +1,33 @@
 diff --git a/bsd/dev/herolte_gl.c b/bsd/dev/herolte_gl.c
 --- a/bsd/dev/herolte_gl.c
 +++ b/bsd/dev/herolte_gl.c
-@@ -52,3 +52,3 @@
- int n = 0;
+@@ -403,7 +403,7 @@
+ 	}
+ 	vnode_put(vp);
+ 	int n = 0;
 -	extra[n++] = "DYLD_INSERT_LIBRARIES=" HGL_SHIM;
 +	extra[n++] = "DYLD_INSERT_LIBRARIES=" HGL_DIR "lib/libdrm.2.dylib:" HGL_SHIM;
  	extra[n++] = "HERO_LOG_STDERR=1";
+ 	/* why an inserted library did not load (and that it did): dyld's own log in the drop zone */
+ 	extra[n++] = "DYLD_PRINT_SEARCHING=1";
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -5755,7 +5755,7 @@
+ 	/* bsd/dev/herolte_gl.c: the EAGL shim for backboardd (boot-arg herogl). */
+ 	{
+ 		extern int herolte_gl_env(const char *path, int pid, const char **extra, int max);
+-		const char *extra[6];
++		const char *extra[8];
+ 		const char *herolte_path = imgp->ip_strings + strlen(EXECUTABLE_KEY);
+ 		size_t herolte_len = strlen(herolte_path);
+ 		/* Which launchd job a xpcproxy is for: its second argument, to match with its EXIT line. */
+@@ -5774,7 +5774,7 @@
+ 		}
+ 		/* posix_spawn runs this on the parent's thread: the new process is the context's. */
+ 		int n = herolte_gl_env(imgp->ip_strings + strlen(EXECUTABLE_KEY),
+-		    proc_getpid(vfs_context_proc(imgp->ip_vfs_context)), extra, 6);
++		    proc_getpid(vfs_context_proc(imgp->ip_vfs_context)), extra, 8);
+ 		if (n < 0) {
+ 			error = EPERM;          /* boot-arg heronoexec names this program */
+ 			goto bad;

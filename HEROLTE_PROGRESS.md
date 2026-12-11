@@ -594,3 +594,37 @@ Para el 8890 (kernel de Samsung `drivers/video/fbdev/exynos/decon_8890`, GPL; co
   - `dyld.log` en `/private/var/herolte/dyld.log` → trace de búsqueda de dyld
   - `hakios-gl:` líneas de backboardd → shim funcionando, dibujando
   - nada → shim aún no carga (otra causa)
+
+## 2026-12-11 (7º intento): 0349 no se aplicó; diagnóstico de entorno y copyout
+
+- **Evidencia corregida: el 0349 del run `48163140503` no se aplicó.** El
+  buildtree de ese run (`xnu-buildtree-macos-15-intel`, 23,7 MB) sigue con
+  `extra[n++] = "DYLD_INSERT_LIBRARIES=" HGL_SHIM;` y no contiene
+  `lib/libdrm.2.dylib`. El hunk estaba mal: `@@ -52,3 +52,3 @@` (línea 405)
+  y la línea de contexto `int n = 0;` sin el tabulador. El BOOT desplegado
+  (sha `97c41469…`, readback `boot-now.img`) es, por tanto, **anterior al
+  0349**: lo observado en `edge-klog18` (dyld.log de 0 bytes, shim sin cargar)
+  es el comportamiento sin el preload de libdrm, no el resultado del 0349.
+- **0349 corregido:** hunk real `@@ -403,7 +403,7 @@` con el tabulador, y
+  `extra[6]`/`max 6` de `kern_exec.c` suben a `[8]`/`8` para que el shim
+  pueda añadir más variables sin salirse del array. Verificado con `patch
+  -p1` sobre el árbol post-0347.
+- **Nuevo 0350 (diagnóstico, mismo arranque):** imprime en el klog
+  - quién pide la política dyld (`proc_selfname`/pid) y si coincide por
+    nombre (`backboardd`, `SpringBoard`) además de por pid;
+  - cuántas variables extra inyecta `herolte_gl_env` y `ip_envc`;
+  - si `DYLD_INSERT_LIBRARIES=` y `DYLD_PRINT_TO_FILE=` están en el área de
+    cadenas (`ip_endargv..ip_strendp`) antes del copyout;
+  - el resultado de `copyin`/`copyout` de `sweet_amfi_dyld_syscall`, que es
+    lo que dyld convierte en 0 si falla (y entonces ignora todo `DYLD_*`).
+- **Herramienta de usuario `tools/ios/heroenvdump.c`:** volcado
+  `KERN_PROCARGS2` de backboardd y SpringBoard (y de sí misma como control)
+  al klog vía `herodrm_log`, con reintentos. Prueba si las variables están
+  realmente en la pila inicial del proceso, sin depender de dyld ni de AMFI.
+  Se desplegará como `/private/var/herolte/test` (paquete mínimo, sin tocar
+  el resto del drop).
+- **Siguiente arranque:** flashear BOOT con 0349+0350, escribir el drop con
+  `test=heroenvdump`, arrancar iOS y leer el klog. Interpretación:
+  entorno presente + `copyout 0` -> dyld ignora las variables por otra
+  política (p. ej. binario restringido), no por el kernel; entorno ausente ->
+  bug de inyección/copyout; `copyout != 0` -> arreglar el ABI del hook.

@@ -1,0 +1,78 @@
+--- a/bsd/dev/herolte_gl.c
++++ b/bsd/dev/herolte_gl.c
+@@ -84,7 +84,16 @@
+ 	char name[32];
+ 	proc_selfname(name, sizeof(name));
+ 	uint64_t log = herolte_log_name(name) ? NOTEFE_DYLD_OUTPUT_ALLOW_LOG_ENV : 0;
+-	if (!app && (hgl_pid < 0 || proc_selfpid() != hgl_pid) && (hgl_sb_pid < 0 || proc_selfpid() != hgl_sb_pid)) {
++	/* 0350: who asks, and by which pid, when the answer is not ENOPOLICY. */
++	bool bbd = strcmp(name, "backboardd") == 0;
++	bool sbn = strcmp(name, "SpringBoard") == 0;
++	static unsigned asked;
++	if ((app || bbd || sbn) && asked++ < 40) {
++		printf("HEROLTE GL: dyld policy asked by %s[%d]: app %d backboardd %d/%d SpringBoard %d/%d\n",
++		    name, proc_selfpid(), app, bbd, hgl_pid, sbn, hgl_sb_pid);
++	}
++	if (!app && !bbd && !sbn && (hgl_pid < 0 || proc_selfpid() != hgl_pid) &&
++	    (hgl_sb_pid < 0 || proc_selfpid() != hgl_sb_pid)) {
+ 		return log;
+ 	}
+ 	/*
+@@ -413,8 +422,8 @@
+ 		extra[n++] = "EAGL_SHIM_DEBUG=1";
+ 	}
+ 	hgl_pid = pid;
+-	printf("HEROLTE GL: backboardd launch %d (pid %d): EAGL shim inserted (herogl=%d)\n",
+-	    launch, hgl_pid, hgl_mode);
++	printf("HEROLTE GL: backboardd launch %d (pid %d): EAGL shim inserted (herogl=%d): %d env strings, max %d\n",
++	    launch, hgl_pid, hgl_mode, n, max);
+ 	return n;
+ }
+ /*
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -5791,6 +5791,20 @@
+ 			imgp->ip_argspace -= new_ptr_size;
+ 			imgp->ip_envc++;
+ 		}
++		if (n > 0) {
++			/* 0350: the strings are in ip_strings, but are they the ones dyld will find on the new stack? */
++			int markers = 0;
++			for (const char *s = imgp->ip_endargv; s < imgp->ip_strendp; s += strlen(s) + 1) {
++				if (strncmp(s, "DYLD_INSERT_LIBRARIES=", 22) == 0) {
++					markers |= 1;
++				} else if (strncmp(s, "DYLD_PRINT_TO_FILE=", 19) == 0) {
++					markers |= 2;
++				}
++			}
++			printf("HEROLTE GL: %d extra env for pid %d: envc %d, markers 0x%x, strend-argv %ld\n",
++			    n, proc_getpid(vfs_context_proc(imgp->ip_vfs_context)), imgp->ip_envc, markers,
++			    (long)(imgp->ip_strendp - imgp->ip_endargv));
++		}
+ 	}
+ #endif
+ 
+--- a/bsd/kern/sweet_amfi.c
++++ b/bsd/kern/sweet_amfi.c
+@@ -475,12 +475,17 @@
+ 	if (call != 90 || (flags = herolte_gl_dyld_flags()) == 0) {
+ 		return ENOPOLICY;
+ 	}
+-	if (copyin(arg, &args, sizeof(args)) != 0) {
++	int ci = copyin(arg, &args, sizeof(args));
++	char name[32];
++	proc_selfname(name, sizeof(name));
++	if (ci != 0) {
++		printf("SWEET AMFI: dyld policy for %s[%d]: copyin %d\n", name, proc_selfpid(), ci);
+ 		return EFAULT;
+ 	}
+-	printf("SWEET AMFI: dyld policy for pid %d: input 0x%llx -> 0x%llx\n",
+-	    proc_selfpid(), args.input_flags, flags);
+-	return copyout(&flags, (user_addr_t)args.output, sizeof(flags));
++	int co = copyout(&flags, (user_addr_t)args.output, sizeof(flags));
++	printf("SWEET AMFI: dyld policy for %s[%d]: input 0x%llx -> 0x%llx at 0x%llx: copyout %d\n",
++	    name, proc_selfpid(), args.input_flags, flags, args.output, co);
++	return co;
+ }
+ 
+ static const struct mac_policy_ops sweet_amfi_dyld_mac_ops = {
