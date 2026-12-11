@@ -17,7 +17,9 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    # Intel: macos-15 (arm64) jobs can stay unacquired for many minutes
+    # (run 48856149805 was cancelled after 15). Any Xcode cross-builds this.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: Build
