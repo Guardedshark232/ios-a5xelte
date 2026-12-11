@@ -739,3 +739,27 @@ Para el 8890 (kernel de Samsung `drivers/video/fbdev/exynos/decon_8890`, GPL; co
 - **Pendiente:** arrancar, comprobar si desaparece el ruido de la barra al
   deslizar, y leer el klog para ver cuántos `wrap refused` quedan (deberían
   ser 0 para estas máscaras).
+
+## 2026-12-11 (12º intento): el primer BOOT 0351 falló por cmdline vacía
+
+- **El kernel 0351 no era el problema.** El primer BOOT (`4ad29000…`) se
+  empaquetó con la cmdline vacía: en la línea
+  `CMDLINE="$(cat …)" python3 tools/mkpayload.py … --cmdline "$CMDLINE"` bash
+  expande `$CMDLINE` antes de aplicar la asignación temporal del comando, así
+  que mkpayload recibió `--cmdline ""`. El payload del BOOT tenía todos los
+  campos iguales al que funciona (nsegs, virt_base, entry, ADT, kernel_end,
+  phys_base, mem_size) salvo los 608 bytes de cmdline, a cero. Sin
+  `rd=ufsroot0`, `debug=0xc` ni `herogl=1`, XNU no llega ni al log: pantalla
+  negra, sin USB y sin flush nuevo (el klog seguía en 1 907 060 bytes).
+- **Reconstruido con la cmdline correcta:** `payload-ok.bin` y BOOT
+  `xnu-boot-0351b.img`, sha `68735f147880ae5d…` (18 321 424 bytes, cabe en
+  los 41 943 040). Verificado en host: loader idéntico byte a byte al del
+  BOOT que funciona (`xnu-boot-gpu2.img`), mismos campos de cabecera, cmdline
+  de 603 caracteres idéntica, y la cadena `(last row ends %llu, full %llu)`
+  del parche 0351 presente.
+- **Escrito en BOOT (sólo BOOT), `sync`, readback de 40 MiB y `cmp` de los
+  18 321 424 bytes: coincide.** Reiniciado. Pendiente: comprobar si
+  desaparece el ruido de la barra superior al deslizar y contar los
+  `wrap refused` en el klog.
+- **BOOT de vuelta atrás:** `xnu-boot-gpu2.img` (sha `6279e0ff…`, kernel sin
+  0351) sigue en el repo local y es el que se restauró tras el fallo.
