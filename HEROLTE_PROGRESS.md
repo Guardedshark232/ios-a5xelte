@@ -647,3 +647,64 @@ Para el 8890 (kernel de Samsung `drivers/video/fbdev/exynos/decon_8890`, GPL; co
   hace `chmod 0755` del drop zone y `0666` de los logs; con
   `HERO_RESTART_BACKBOARD=1` mata backboardd para que launchd lo relance con
   el shim en el mismo arranque. El cambio queda en el journal de HFS+.
+
+## 2026-12-11 (9º intento): chmod desde un dylib local, sin esperar a CI
+
+- **El runner `ios-tools` sigue sin asignarse.** Run `48858917405`
+  (macos-15-intel) lleva desde las 19:46 en cola, sin runner; no es un fallo
+  de compilación. Para no bloquear la prueba se desplegó un plan B local.
+- **Paquete `1797018974`** (`drop/edge-drop-fixdrop.bin`, 110592 bytes,
+  bloque 6568959, readback verificado): `test` (script `#!` cuyo intérprete
+  es `/private/var/herolte/backboardd`, la copia ya probada de heroenvdump),
+  `test.env` con `DYLD_INSERT_LIBRARIES=/private/var/herolte/lib/libfixdrop.dylib`
+  y `lib/libfixdrop.dylib` construido aquí con clang/ld64.lld (arm64, iOS 16,
+  sin firma). El constructor hace `chmod 0755` del drop zone y `0666` de los
+  logs; no usa `HERO_RESTART_BACKBOARD`: busca `backboardd` por
+  `KERN_PROC_PID` (p_pid en 40, p_comm en 243) y lo mata con `SIGKILL` para
+  que launchd lo relance como launch 2 (`HGL_MAX_LAUNCHES=2`). El `test` no
+  cuenta como launch porque su path no es `/usr/libexec/backboardd`.
+- **Por qué debería cargar:** usa `__init_offsets` igual que
+  `libheroeagl.dylib` (probado en el arranque anterior) y el kernel arranca
+  con `cs_enforcement_disable=1` (`CS_CONFIG_ALLOW_ANY_SIGNATURE` +
+  `CS_CONFIG_ENFORCEMENT_DISABLED` + `CS_CONFIG_GET_OUT_OF_MY_WAY`), así que
+  una firma ausente no debería impedir la inserción.
+- **Arrancado desde TWRP.** El klog debe traer `hero-run: test started`, las
+  líneas de `test.out` (ahí va el stderr de dyld si el dylib no carga) y,
+  tras el relanzamiento, `shim: loaded in backboardd (pid N)`. Pendiente de
+  leer el klog para confirmarlo; no darlo por hecho hasta verlo.
+- **Plan C si el dylib no carga:** `herochmod` del runner cuando arranque, o
+  el parche del kernel para hacer `chmod` en `EEXIST` dentro de
+  `hdrop_mkdir` (requiere rebuild de XNU).
+- **Primer arranque del paquete `1797018974`: el dylib cargó, el chmod no.**
+  El klog trae `EXIT backboardd[56] xstat 0x9` (lo mató), `HEROLTE GL:
+  backboardd launch 2 (pid 213)` y `dyld policy ... 0x37`, pero ningún
+  `shim: loaded ... 213`. La lectura HFS en TWRP (`tools/herolte-hfs-read.py`,
+  que sí lee el catálogo por adb) confirma que `/private/var/herolte` sigue
+  `0o40744`, `shim.log` no tiene líneas nuevas y `dyld.log` mide 0 bytes;
+  `chmod.done` y `kill.done` existen. Causa: en Darwin **`chmod` es el
+  syscall 15**; el dylib usaba **33**, que es `access` (comprobaba permisos,
+  no cambiaba el modo). Corregido a 15 y añadido el valor de retorno a
+  `test.out`.
+- **Paquete `1797019960`** (`drop/edge-drop-fixdrop2.bin`, bloque 6568959,
+  readback verificado, `libfixdrop.dylib` sha `cfd3a492…`) desplegado y
+  arrancado.
+- **Confirmado en el arranque del 10º intento:** `test.out` trae
+  `libfixdrop: chmod dir: 0`; el catálogo HFS leído desde TWRP da
+  `/private/var/herolte` = `0o40755`; `shim.log` pasa de 537 a 1640 bytes;
+  `dyld.log` de 0 a 104636 bytes. El klog trae `EXIT backboardd[56] xstat
+  0x9`, `HEROLTE GL: backboardd launch 2 (pid 214)` y, por primera vez,
+  `shim: loaded in backboardd (pid 214)`, `8 of 8 EAGLContext methods are
+  ours`, `context 3 ... OpenGL ES 3.1 Mesa 25.0.7 ... Mali-T880 (Panfrost)`
+  y frames compuestos en sitio (`1 in place, 0 copied, 0 refilled`).
+  **El shim EAGL ya está dentro del backboardd real.**
+- **Rendimiento de ese arranque:** 24 fps durante el arranque/fondo y
+  ~10 fps en reposo (klog `A5XELTE FB: frames=50 ... fps=10.0`,
+  `avg_copy_us≈1600`); la línea del shim da ~3.6 ms de GL por frame con
+  22 draws/125 llamadas (1610 us esperando, 580 us copiando). El shim
+  registra frames 1, 600, 1200 ... 3600. `mediaserverd` sigue crasheando
+  con sig 11 cada pocos segundos (problema aparte, ya existía antes).
+- **Siguiente paso:** al ser el modo 0755 persistente, el próximo arranque
+  debe cargar el shim ya en launch 1 (pid 56) sin el kill. Para evitarlo,
+  se neutraliza `test.env` (sin `DYLD_INSERT_LIBRARIES`) y se reescribe el
+  paquete; el `test`/`backboardd` (heroenvdump) se mantienen como
+  diagnóstico. Falta la valoración visual del usuario (fluidez, parpadeo).
