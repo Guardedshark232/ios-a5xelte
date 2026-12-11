@@ -1,0 +1,49 @@
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -913,7 +913,7 @@
+ 		uint32_t allocSize;
+ 	} image;
+ 	SweetSurface *s;
+-	uint64_t base, used, len;
++	uint64_t base, shown, used, len;
+ 	IOReturn why[2] = { kIOReturnError, kIOReturnError };
+ 	const IOOptionBits ways[2] = { kIODirectionInOut, kIODirectionOut };
+ 	bool wired = false;
+@@ -922,15 +922,24 @@
+ 		return kIOReturnBadArgument;
+ 	}
+ 	memcpy(&image, args->structureInput, sizeof(image));
++	/*
++	 * CoreAnimation's own images have no padding after the last row: the
++	 * allocation is bpr * (height - 1) + width * bpe bytes, not bpr * height.
++	 * The last row's padding is still read by whoever samples the texture, so
++	 * it is mapped below; the client only has to have allocated what it uses.
++	 */
++	shown = (uint64_t)image.bytesPerRow * (image.height - 1) +
++	    (uint64_t)image.width * image.bytesPerElement;
+ 	used = (uint64_t)image.bytesPerRow * image.height;
+ 	if (image.address == 0 || image.width == 0 || image.height == 0 ||
+ 	    image.width > SWEET_SURFACE_MAX_DIM || image.height > SWEET_SURFACE_MAX_DIM ||
+ 	    image.bytesPerElement == 0 || image.bytesPerElement > 64 ||
+ 	    image.bytesPerRow < (uint64_t)image.width * image.bytesPerElement ||
+-	    image.allocSize < used || image.allocSize > SWEET_SURFACE_MAX_ALLOC) {
+-		IOLog("SWEET SURF: wrap refused: %llx %ux%u fmt 0x%x bpe %u bpr %u size %u (pixels %llu)\n",
++	    image.allocSize < shown || image.allocSize > SWEET_SURFACE_MAX_ALLOC) {
++		IOLog("SWEET SURF: wrap refused: %llx %ux%u fmt 0x%x bpe %u bpr %u size %u (last row ends %llu, full %llu)\n",
+ 		    (unsigned long long)image.address, image.width, image.height, image.pixelFormat,
+-		    image.bytesPerElement, image.bytesPerRow, image.allocSize, (unsigned long long)used);
++		    image.bytesPerElement, image.bytesPerRow, image.allocSize,
++		    (unsigned long long)shown, (unsigned long long)used);
+ 		return kIOReturnBadArgument;
+ 	}
+ 	s = sweet_surface_alloc();
+@@ -939,7 +948,8 @@
+ 	}
+ 	base = image.address & ~(uint64_t)PAGE_MASK;
+ 	s->offset = (uint32_t)(image.address & PAGE_MASK);
+-	len = (s->offset + (uint64_t)image.allocSize + PAGE_MASK) & ~(uint64_t)PAGE_MASK;
++	len = (s->offset + (used > image.allocSize ? used : image.allocSize) + PAGE_MASK) &
++	    ~(uint64_t)PAGE_MASK;
+ 	for (int w = 0; w < 2 && !wired; w++) {
+ 		IOMemoryDescriptor *over = IOMemoryDescriptor::withAddressRange((mach_vm_address_t)base,
+ 		    (mach_vm_size_t)len, ways[w], fTask);
