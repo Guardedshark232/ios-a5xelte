@@ -875,3 +875,22 @@ Para el 8890 (kernel de Samsung `drivers/video/fbdev/exynos/decon_8890`, GPL; co
   culpable; **si sigue**, es el contenido (blur `n15`/`n19`/`ds8` o las
   máscaras). Antes de flashear hay que sacar el klog del arranque nosb3
   (14º), que sigue pendiente; el klog que tenemos es del 0351b (13º).
+
+## 2026-12-12 (klog del 14º arranque, nosb3)
+
+- **BOOT verificado antes de leer:** los primeros 18 321 424 bytes de
+  BOOT dan sha `6824e2f3…`, idéntico a `xnu-boot-nosb3.img`.
+- **Log sacado en TWRP:** flush #66, 7 409 764 bytes escritos en total,
+  4 MiB conservados (`klog-nosb3-2026-12-12.txt`). El anillo empieza a
+  mitad del arranque (frame ~840), así que **no están** la línea
+  `boot-args`, la entrada en VGR0 ni las máscaras RGhA/A008 tempranas.
+- **660 s vivos, frames hasta 2580, sin crash de `backboardd`** (sólo
+  `mediaserverd`, el SIGSEGV conocido de `xstat 0xb`).
+- **38 236 `wrap refused` y 81 wraps aceptados.** Entre los aceptados:
+  `256x1 RGhA bpr 2048` (ids 891/892), `642x296 BGRA` y el `750x1334
+  BGRA bpr 3000` principal (id 894). Es lo esperado sin 0351.
+- Los resúmenes de frame siguen diciendo `0 textures refilled`: las
+  máscaras rechazadas se cachean y no se vuelven a subir cada cuadro.
+- El kernel lleva 0338 y la cmdline no lo desactiva, pero este log no
+  puede confirmar VGR0 activo por el recorte; la confirmación sigue
+  siendo el klog del 0351b. Siguiente: A/B `herovgr=0`.
