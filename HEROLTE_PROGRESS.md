@@ -846,3 +846,32 @@ Para el 8890 (kernel de Samsung `drivers/video/fbdev/exynos/decon_8890`, GPL; co
   (APM desincronizado); tras apagado completo y nuevo arranque desde TWRP
   el usuario pudo usar iOS y hacer la foto. Falta tirar el klog de este
   arranque para ver el wrap de 750x344 y los contadores de frames/refusals.
+
+## 2026-12-12 (análisis): `vrd`/`vrb` no se usan en 16.7.16; siguiente A/B `herovgr=0`
+
+- **La tabla de funciones de QuartzCore del cache del usuario (16.7.16)
+  confirma el mapeo de `eagl.c`:** en `QuartzCore` (VA `0x188591b9e`,
+  entradas de 4 bytes) están `20 c4p`, `28 ds8`, `38 vrd`, `39 vrb`,
+  `40 sb3`, `45 vcm`; también `34 n15`, `35 n19` (kernels gaussianos de
+  15 y 19 tomas). No es un problema de números de función.
+- **Pero el klog `klog-2026-12-12.txt` (arranque 0351b) no tiene ni una
+  llamada a `function_uniform` para 38/39:** las que aparecen son 18, 19,
+  20, 26, 28, 32, 33, 34, 35, 36, 40, 45, 61 y 66. Por tanto la ruta
+  `vblur` de `eagl.c` (funciones 38/39) **no se ejecuta en esta pantalla**
+  y el A/B `vblur=0` no puede cambiar nada; queda cancelado. Las máscaras
+  `256x1 'RGhA'` que se suben en el frame 27 son de otro efecto (el blur
+  n15/n19 o un gradiente), no de `vrd`/`vrb`.
+- **La banda mide ~20 px de panel ≈ 10 filas de la liana de 750x1334.**
+  Los blur `n15`/`n19` tienen un radio de 7-9 px de fuente; si el shader
+  muestrea por encima del borde superior de su textura, la banda de basura
+  tendría justo ese alto. Sigue siendo el sospechoso principal del
+  contenido; el escalador VGR0 es el otro.
+- **A/B de bajo coste preparado, sin escribir todavía:**
+  `xnu-boot-vgr0.img` = `xnu-boot-nosb3.img` con la cmdline de 603→605
+  caracteres, sustituyendo `glsb3=0` por `herovgr=0` (el campo admite 608;
+  sólo cambian bytes dentro de él), sha `972f960f…`, 18.321.424 B. Con
+  `herovgr=0` el kernel deja el escalado en la GPU (sin VGR0).
+- **Si la banda desaparece con `herovgr=0`**, el escalador VGR0 es el
+  culpable; **si sigue**, es el contenido (blur `n15`/`n19`/`ds8` o las
+  máscaras). Antes de flashear hay que sacar el klog del arranque nosb3
+  (14º), que sigue pendiente; el klog que tenemos es del 0351b (13º).
