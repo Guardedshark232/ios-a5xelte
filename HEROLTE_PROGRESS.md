@@ -822,3 +822,11 @@ Para el 8890 (kernel de Samsung `drivers/video/fbdev/exynos/decon_8890`, GPL; co
   `xnu-boot-0351b.img` ya no está ni en el repo ni en /tmp. Si el ruido
   desaparece con `glsb3=0`, el siguiente kernel debe llevar **0351 + sb3
   desactivado**; si no desaparece, el ruido no es el shader sb3.
+- **Escrito en BOOT (sólo BOOT) desde TWRP y verificado:** `dd` de
+  18.321.424 B, `sync`, lectura de los 40 MiB y `cmp` idéntico; sha del
+  prefijo `6824e2f3…`, byte `0x5a55` = `0x30` y cmdline `glsb3=0`.
+  **No se reinició:** el teléfono sigue en TWRP y la próxima vez que
+  arranque lo hará con la imagen A/B. Como la base es gpu2 (sin 0351),
+  volverán los ~21 576 `wrap refused` y las texturas por CPU; es lo
+  esperado en esta prueba. Tras el arranque hay que apagar y entrar en
+  TWRP a mano para sacar el klog.
