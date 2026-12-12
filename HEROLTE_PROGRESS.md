@@ -830,3 +830,19 @@ Para el 8890 (kernel de Samsung `drivers/video/fbdev/exynos/decon_8890`, GPL; co
   volverán los ~21 576 `wrap refused` y las texturas por CPU; es lo
   esperado en esta prueba. Tras el arranque hay que apagar y entrar en
   TWRP a mano para sacar el klog.
+
+### Resultado del A/B `glsb3=0` (14º arranque)
+
+- **El ruido superior sigue con `glsb3=0`.** Foto del usuario: banda de
+  estática de unos 20 px en el borde superior de la pantalla, por encima
+  del panel de App Library; el resto del panel se ve limpio. La línea rosa
+  vertical de la derecha es un defecto físico del panel, no del puerto.
+- Por tanto **la función 40 / sombra `sb3` no es la causa** y no hace falta
+  construir un kernel 0351+sb3-off. El sospechoso pasa a ser el borde
+  superior de la superficie cliente: el offset del wrap (cabecera antes de
+  los píxeles) o la fila que se muestrea fuera de la allocation. La imagen
+  sugiere pocas filas de basura en el borde, no un shader mal calculado.
+- El tacto volvió a morir a los pocos segundos en el arranque anterior
+  (APM desincronizado); tras apagado completo y nuevo arranque desde TWRP
+  el usuario pudo usar iOS y hacer la foto. Falta tirar el klog de este
+  arranque para ver el wrap de 750x344 y los contadores de frames/refusals.
