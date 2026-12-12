@@ -894,3 +894,27 @@ Para el 8890 (kernel de Samsung `drivers/video/fbdev/exynos/decon_8890`, GPL; co
 - El kernel lleva 0338 y la cmdline no lo desactiva, pero este log no
   puede confirmar VGR0 activo por el recorte; la confirmación sigue
   siendo el klog del 0351b. Siguiente: A/B `herovgr=0`.
+
+## 2026-12-12 (15º arranque): `herovgr=0` no quita la banda; 0351b recuperado
+
+- **A/B `herovgr=0` negativo.** El usuario lo probó con
+  `xnu-boot-vgr0.img` (sólo cambia la cmdline: `glsb3=0` → `herovgr=0`):
+  la banda de estática **sigue**. Aparece **sólo al deslizar** (también
+  en Ajustes), a unos milímetros del borde superior, **tapa la barra de
+  estado** y por encima se ve el fondo/papel tapiz; el sistema se nota
+  fluido. Por tanto el escalador VGR0 no es la causa; el sospechoso pasa
+  a la textura del fondo de la barra de estado (blur `n15`/`n19` y sus
+  máscaras) y a la ruta de subida/wrap.
+- **`xnu-boot-0351b.img` recuperado byte a byte.** El artefacto
+  `xnu-kernel-macos-15-intel` del run 48868928681 sigue en GitHub; su
+  `kernel.development.herolte` tiene sha `236fd9ba…f820` (el registrado).
+  Reempaquetado con el loader/ADT/cmdline del gpu2 (`mkpayload.py` +
+  `herolte-pack-boot.py`): 18 321 424 B, sha `68735f147880ae5d…`, idéntico
+  al BOOT 0351b que se perdió. Guardado en
+  `software/herolte-boot/xnu-boot-0351b.img`.
+- **Pendiente:** klog del 15º arranque (confirmar `herovgr=0`, frames y
+  el comportamiento al deslizar) y, con confirmación, flashear 0351b.
+  Si la banda desaparece con 0351 (0 `wrap refused`), la causa es la
+  ruta de textura/subida; si sigue, es el blur/máscaras de la barra.
+  El fallo de tacto del 13º arranque fue el APM desincronizado, no 0351:
+  apagado completo → TWRP → flash → reiniciar desde TWRP.
