@@ -921,6 +921,12 @@ Para el 8890 (kernel de Samsung `drivers/video/fbdev/exynos/decon_8890`, GPL; co
 
 ## 2026-12-12 (0351 negativo; el blur variable 38/39 sí se usa al deslizar)
 
+> **Conclusión corregida (misma fecha):** el klog completo del 15º
+> arranque (`klog-0351b2-2026-12-12.txt`) tiene **0** llamadas a las
+> funciones 38/39 y ninguna línea de vblur; la cadena 38/39 del frame 420
+> fue coincidental (venía de otro/vaciado pull). Los flashes A/B
+> `vblur0`/`vblur2` quedan **cancelados**. Ver la entrada siguiente.
+
 - **0351 no quita la banda.** Con `xnu-boot-0351b.img` recuperado y
   verificado, el usuario reporta la misma banda al deslizar y además un
   crash de SpringBoard (klog pendiente). Como 0351 deja 0 `wrap refused`
@@ -943,3 +949,46 @@ Para el 8890 (kernel de Samsung `drivers/video/fbdev/exynos/decon_8890`, GPL; co
   de SpringBoard), flashear `vblur0` con confirmación y deslizar. Si la
   banda desaparece, el shader vblur es la causa; si sigue, es otra ruta
   del backdrop de la barra de estado.
+
+## 2026-12-12 (klog completo 0351b: sin vblur; crash = SIGBUS LAYERKIT; sospechoso n15/n19)
+
+- **klog completo del 15º arranque con 0351b**
+  (`software/herolte-boot/klog-0351b2-2026-12-12.txt`, 654 219 B,
+  flush #15, completo): **0 `wrap refused`** — el cero-copy de 0351
+  funciona en todos los wraps; la ruta de subida/rechazo queda
+  descartada definitivamente como causa de la banda.
+- **0 llamadas numéricas a las funciones 38/39 y 0 líneas de vblur:**
+  el vblur nunca se ejecutó en este arranque. Los números 34 `n15`
+  (línea 3733) y 35 `n19` (línea 5795) se registran una sola vez cada
+  uno (salvo `glnumbers=1`), así que no dan conteo de llamadas. La banda
+  se ve hacia el frame 440 (línea 6144); tras el crash los frames llegan
+  a 900.
+- **El crash no es un bug de SpringBoard:** SIGBUS (sig 10, código
+  0x100000005) de `chronod[87]` (línea 6199) y `backboardd[56]` (línea
+  6208), mismo pc `0x18848b598` / lr `0x188478c20`, mapa tag 51
+  (LAYERKIT) con `far` dentro del mapa (`0x115304000-0x1153c0000`) —
+  la misma firma de page-in de `CA::Render::release_shmem_bitmap` /
+  `Image::~Image` del 14º arranque. `SpringBoard[27]` sale con
+  `xstat 0x9` (línea 6284); backboardd (6228) y SpringBoard (6290) se
+  relanzan, y luego el SIGSEGV conocido de `mediaserverd`.
+- **Paquete de drop actual leído desde USERDATA:** 3 entradas (`test`,
+  `backboardd`, `test.env`, 69 264 B de payload). Copia persistente en
+  `work/herolte-drop/` (fuera de git y de /tmp): `herolte-drop-current.bin`
+  más las entradas extraídas `drop-test`, `drop-backboardd`,
+  `drop-test.env`.
+- **`gl.args` verificado** en `gpu/hakios-gl/src/eagl.c` `install()`
+  (~línea 5050): todo proceso que carga el shim añade ese archivo a
+  `kern.bootargs` (búfer de 1 KiB), así que caben argumentos de traza
+  arbitrarios **sin flasear BOOT**.
+- **Nuevo sospechoso principal:** los blur gaussianos n15/n19
+  (funciones 34/35) muestreando por/encima del borde superior de su
+  textura (radio 7-9 px ≈ 10 filas de la imagen 750x1334), que encaja
+  con el tamaño de la banda y con aparecer sólo al deslizar.
+- **Siguiente (con confirmación, sin flash de BOOT):** reconstruir el
+  paquete de 3 entradas añadiendo una entrada `gl.args` con
+  `gltrace=1-1000000 gltrace_place=0,0,750,48 gltrace_look=1`, escribir
+  con `tools/herolte-drop.py`, deslizar, apagar y sacar el klog.
+  Analizar las líneas `gl-at:` (ojo: el rectángulo compara los floats
+  crudos de `arrays[0]`, puede ser en puntos o con y volteada; quizá
+  haga falta `gltrace_place=0,1286,750,1334`). Alternativa: imagen
+  0351b sólo-cmdline.
