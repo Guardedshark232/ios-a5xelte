@@ -918,3 +918,28 @@ Para el 8890 (kernel de Samsung `drivers/video/fbdev/exynos/decon_8890`, GPL; co
   ruta de textura/subida; si sigue, es el blur/máscaras de la barra.
   El fallo de tacto del 13º arranque fue el APM desincronizado, no 0351:
   apagado completo → TWRP → flash → reiniciar desde TWRP.
+
+## 2026-12-12 (0351 negativo; el blur variable 38/39 sí se usa al deslizar)
+
+- **0351 no quita la banda.** Con `xnu-boot-0351b.img` recuperado y
+  verificado, el usuario reporta la misma banda al deslizar y además un
+  crash de SpringBoard (klog pendiente). Como 0351 deja 0 `wrap refused`
+  (zero-copy en todas las máscaras), la ruta de subida/rechazo queda
+  descartada como causa.
+- **El klog completo del 15º arranque (`herovgr=0`, 2 991 155 bytes,
+  flush #9) demuestra que CA sí llama a 38 `vrd` y 39 `vrb` al
+  deslizar:** cadena de blur variable de 721x672, 4 niveles, radio 6.24,
+  máscara `1x244 BGRA`, primeras coordenadas de máscara `-0.00140578 0`.
+  La conclusión anterior ("38/39 nunca se llaman") venía del 13º arranque,
+  donde el tacto murió antes de poder deslizar y el anillo estaba
+  recortado. El blur variable es ahora el sospechoso principal de la
+  banda de la barra de estado, que sólo aparece al deslizar.
+- **A/B preparado, sin flashear:** `xnu-boot-0351-vblur0.img` (sha
+  `b5d6ce69…`, `glsb3=1` → `vblur=0`, 6 bytes distintos) desactiva la
+  ruta vblur; `xnu-boot-0351-vblur2.img` (sha `aca2bb53…`) la deja pintar
+  la tira por su máscara (rojo/azul, diagnóstico). Ambos son sólo cmdline
+  sobre 0351b, mismo tamaño 18 321 424 B.
+- **Siguiente:** sacar el klog del 0351 (confirmar 0 refusals y el crash
+  de SpringBoard), flashear `vblur0` con confirmación y deslizar. Si la
+  banda desaparece, el shader vblur es la causa; si sigue, es otra ruta
+  del backdrop de la barra de estado.
