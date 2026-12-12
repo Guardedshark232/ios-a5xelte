@@ -1002,3 +1002,63 @@ Para el 8890 (kernel de Samsung `drivers/video/fbdev/exynos/decon_8890`, GPL; co
   sale vacía o ambigua, segunda pasada con rectángulo estrecho
   (`0,1286,750,1334` en píxeles o `0,643,750,667` en puntos) y
   `gltrace_look=1`. Alternativa: imagen 0351b sólo-cmdline.
+
+## 2026-12-12 (16º arranque, traza `gl-at`): espacio confirmado en píxeles; los blur muestrean por encima del borde superior
+
+Traza de draws capturada con el paquete de 4 entradas (BOOT 0351b
+intocado). klog `klog-gltrace1-2026-12-12.txt` (flush #27, 1 992 719 B,
+todo conservado, 8 391 líneas).
+
+- **`gl.args` funcionó:** línea 833
+  `HEROGPU [backboardd]: backboardd: hakios-gl: gl.args: gltrace=1-1000000 gltrace_place=0,0,750,1334`.
+  5 238 registros `gl-at:` (4 877 parseables, 1 183 bbox distintos);
+  ~1 3 M de los 1,99 M del klog. El log persistente es asíncrono
+  (volcado a 10 Hz, `xnu/patches/0206`), así que la traza no bloquea en
+  UFS por línea, pero sí cuesta CPU en backboardd.
+- **Espacio de coordenadas RESUELTO: píxeles 750x1334, y NO invertida.**
+  Los draws a pantalla completa son exactamente `0,0..750,1334`. No son
+  puntos 375x667. Esto vale para siempre: el rectángulo
+  `gltrace_place` se compara contra píxeles con y=0 arriba.
+- **Evidencia dura de la banda:** hay draws cuyo bbox se extiende a **y
+  negativa (por encima del borde superior de la pantalla)** y que
+  muestrean texturas:
+  - prog 5 `31,-46..860,669` y prog 35 `38,-86..873,635` -> textura 372
+    (656x683, `0x1908`, memoria de surface).
+  - prog 56 `41,-83..870,632` y prog 58 `38,-86..873,635` -> textura 373
+    (1112x1160, `0x80e1`, copia de surface).
+  - prog 16 `-123,-101..873,1435` y prog 54 `-126,-104..876,1438` (el
+    blur con padding de kernel; expasión ~123 px en x y ~101 px en y).
+  Son exactamente los pasos de blur gaussianos: el kernel llega por
+  encima de y=0 y sangra por el borde -> banda de ~20 px de estática.
+  Confirma la hipótesis n15/n19 con medición, no con deducción.
+- **Segundo candidato:** prog 20 dibuja `0,0..750,200` (ancho completo,
+  los 200 px superiores) con textura 17 (256x1) muestreada en `1,0.5`
+  (fila 0). Es el degradado de la barra de estado; menos probable que
+  sea "estáática".
+- **Tacto muerto = desincronía del APM, NO la traza.** Línea 562
+  `HEROLTE APM: no answer: tx=0x1 rxirq=0 status=0x1`, 563
+  `S2MPS16 read failed`, 564 `HEROLTE TOUCH: no supply; stopping`.
+  El controlador táctil nunca recibió alimentación. Ocurrió DESPUÉS del
+  lanzamiento de SpringBoard (553) y otra vez en la 1930 (`mailbox
+  busy`). El klog del 15º arranque (0351b) **no tiene ninguna** de esas
+  líneas: es la desincronía aleatoria del M3 conocida, recuperable sólo
+  con apagado completo desde TWRP.
+- **Rendimiento = `mediaserverd` en bucle de crash (preexistente) +
+  overhead de traza.** 43 crashes idénticos
+  `pc 0x0 lr 0x1a504458c` (salto a puntero nulo); el 15º arranque ya
+  tenía 27 (`lr 0x194c9458c`, distinta base de slide): **preexistente,
+  no lo causó la traza**, pero peor ahora. Cada relanzamiento es churn
+  de XPC. Sólo se alcanzaron **121 frames** frente a ~900 en el 15º
+  arranque.
+- **Buenas noticias:** este arranque **no** tuvo el SIGBUS de LAYERKIT;
+  `backboardd[190]` salió limpio (`xstat 0`, línea 2536) y SpringBoard
+  nunca crasheó. El crash del 14º/15º no se repitió.
+- **Siguiente:** ahora que el espacio es píxeles y y no está invertida,
+  segunda pasada con rectángulo estrecho `gltrace_place=0,0,750,60`
+  (sólo la banda) para líneas completas sin truncado, y volcar la
+  textura 372/373 (`glshow=TEXTURE`/`glcopy`) para ver el sangrado.
+  Requiere confirmar la reescritura del paquete de drop.
+- **Limitación del klog observada:** las líneas largas (`gl-at:` con
+  listas de texturas) se truncan y pierden el salto de línea, así que
+  ~4 400 de 5 238 registros quedan incrustados en la línea anterior.
+  El bbox y el program caben siempre, por eso el análisis sirvió.
