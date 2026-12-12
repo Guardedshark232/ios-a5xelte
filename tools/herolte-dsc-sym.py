@@ -46,21 +46,27 @@ class Cache:
 
 def macho_symbols(c, load):
     hdr = c.read(load, 32)
-    if hdr is None or struct.unpack_from('<I', hdr, 0)[0] != 0xfeedfacf:
+    if hdr is None or len(hdr) < 32 or struct.unpack_from('<I', hdr, 0)[0] != 0xfeedfacf:
         return []
     ncmds, sizeofcmds = struct.unpack_from('<II', hdr, 16)
     cmds = c.read(load + 32, sizeofcmds)
+    if cmds is None or len(cmds) < sizeofcmds:
+        return []
     off = 0
     linkedit = None
     symtab = None
     for _ in range(ncmds):
+        if off + 8 > len(cmds):
+            break
         cmd, size = struct.unpack_from('<II', cmds, off)
-        if cmd == 0x19:
+        if size < 8 or off + size > len(cmds):
+            break
+        if cmd == 0x19 and size >= 0x38:
             name = cmds[off + 8:off + 24].split(b'\0')[0]
             vmaddr, vmsize, fileoff = struct.unpack_from('<QQQ', cmds, off + 24)
             if name == b'__LINKEDIT':
                 linkedit = (vmaddr, fileoff)
-        elif cmd == 0x2:
+        elif cmd == 0x2 and size >= 0x18:
             symtab = struct.unpack_from('<IIII', cmds, off + 8)
         off += size
     if not linkedit or not symtab:
@@ -69,12 +75,12 @@ def macho_symbols(c, load):
     base = linkedit[0] - linkedit[1]
     syms = c.read(base + symoff, nsyms * 16)
     strs = c.read(base + stroff, strsize)
-    if syms is None or strs is None:
+    if syms is None or strs is None or len(syms) < nsyms * 16 or len(strs) < strsize:
         return []
     out = []
     for i in range(nsyms):
         strx, ntype, sect, desc, value = struct.unpack_from('<IBBHQ', syms, 16 * i)
-        if (ntype & 0x0e) == 0x0e and value:
+        if (ntype & 0x0e) == 0x0e and value and strx < len(strs):
             e = strs.find(b'\0', strx)
             out.append((value, strs[strx:e].decode('utf-8', 'replace')))
     return out
@@ -86,14 +92,23 @@ def local_symbols(d):
         return []
     f = open(path, 'rb')
     m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+    if len(m) < 0x50:
+        return []
     lso, lss = struct.unpack_from('<QQ', m, 0x48)
+    if lso + 24 > len(m):
+        return []
     nl_off, nl_count, s_off, s_size, e_off, e_count = struct.unpack_from('<6I', m, lso)
     out = []
     base = lso
     for i in range(nl_count):
-        strx, ntype, sect, desc, value = struct.unpack_from('<IBBHQ', m, base + nl_off + 16 * i)
+        o = base + nl_off + 16 * i
+        if o + 16 > len(m):
+            break
+        strx, ntype, sect, desc, value = struct.unpack_from('<IBBHQ', m, o)
         if (ntype & 0x0e) == 0x0e and value:
             s = base + s_off + strx
+            if s >= len(m):
+                continue
             e = m.find(b'\0', s)
             out.append((value, m[s:e].decode('utf-8', 'replace')))
     return out

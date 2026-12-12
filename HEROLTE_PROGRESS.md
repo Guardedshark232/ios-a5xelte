@@ -789,3 +789,36 @@ Para el 8890 (kernel de Samsung `drivers/video/fbdev/exynos/decon_8890`, GPL; co
 - **Prueba siguiente:** apagado completo (no reboot) para resetear el APM;
   luego TWRP → iOS con el mismo BOOT 0351b. Si el tacto vuelve, queda
   confirmado el estado del APM; si no, revertir 0351 y comparar.
+
+## 2026-12-12 (14º arranque): el SIGBUS es page-in de memoria LAYERKIT de CA, no un wrap
+
+- **Símbolos del crash** (cache `arm64` con `tools/herolte-dsc-sym.py`):
+  pc `0x18832f598` = `CA::Render::release_shmem_bitmap(void const*, void*)`
+  +4; lr `0x18831cc20` = `CA::Render::Image::~Image()` +0x30. La instrucción
+  que falla es el `ldaxr` sobre el contador del bitmap.
+- **El mapa del crash da la pista:** `map (far inside)
+  0x106ac0000-0x106b7c000 prot 3/3 tag 51`. `tag 51` es
+  `VM_MEMORY_LAYERKIT` en `osfmk/mach/vm_statistics.h`, no una IOSurface.
+  El tamaño `0xfc000` es exactamente `round_page(750*344*4)`: un bitmap
+  anónimo de CA de 750x344. **No hay ningún `create` ni `wrap` de 750x344
+  en el klog, y `0x106ac0000` no aparece en ningún wrap**; por tanto el
+  fallo no está en el selector 6 (0346/0351) ni en una superficie nuestra.
+- **Código `0x100000005` = EXC_BAD_ACCESS + KERN_FAILURE(5)**, es decir,
+  fallo de *page-in* (no protección, no dirección inválida): XNU no pudo
+  traer una página comprimida de un objeto anónimo de CA.
+- **Hipótesis del swap descartada:** en XNU 8792
+  `VM_PAGER_COMPRESSOR_NO_SWAP` es **0x2** y `..._WITH_SWAP` es **0x4**
+  (`osfmk/vm/vm_pageout.h`). La cmdline lleva `vm_compressor=2`, o sea
+  compresor **sin swap** (lo normal en iOS). El mensaje
+  `VM Swap Subsystem is ON` se imprime también en ese modo porque
+  `swap_is_present` es TRUE; no implica swap activo. El page-in falla en
+  el compresor in-core, no en un swapfile.
+- **Estado del teléfono:** en TWRP. Prefijo de 18.321.424 B de BOOT leído
+  por adb = `xnu-boot-gpu2.img` (sha `6279e0ff…`); la partición es de
+  40 MiB y conserva cola vieja. Artefactos copiados fuera de git a
+  `software/herolte-boot/` (imágenes, cmdline de 603 B, klog, lzbitmap.py).
+- **A/B preparado:** `xnu-boot-nosb3.img` = gpu2 con `glsb3=1`→`0` en el
+  offset `0x5a55` (un solo byte; sha `6824e2f3…`). Base gpu2, sin 0351;
+  `xnu-boot-0351b.img` ya no está ni en el repo ni en /tmp. Si el ruido
+  desaparece con `glsb3=0`, el siguiente kernel debe llevar **0351 + sb3
+  desactivado**; si no desaparece, el ruido no es el shader sb3.
