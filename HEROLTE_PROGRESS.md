@@ -984,11 +984,21 @@ Para el 8890 (kernel de Samsung `drivers/video/fbdev/exynos/decon_8890`, GPL; co
   (funciones 34/35) muestreando por/encima del borde superior de su
   textura (radio 7-9 px ≈ 10 filas de la imagen 750x1334), que encaja
   con el tamaño de la banda y con aparecer sólo al deslizar.
-- **Siguiente (con confirmación, sin flash de BOOT):** reconstruir el
-  paquete de 3 entradas añadiendo una entrada `gl.args` con
-  `gltrace=1-1000000 gltrace_place=0,0,750,48 gltrace_look=1`, escribir
-  con `tools/herolte-drop.py`, deslizar, apagar y sacar el klog.
-  Analizar las líneas `gl-at:` (ojo: el rectángulo compara los floats
-  crudos de `arrays[0]`, puede ser en puntos o con y volteada; quizá
-  haga falta `gltrace_place=0,1286,750,1334`). Alternativa: imagen
-  0351b sólo-cmdline.
+- **Siguiente (sin flash de BOOT):** reconstruir el paquete de 3 entradas
+  añadiendo una entrada `gl.args` con
+  `gltrace=1-1000000 gltrace_place=0,0,750,1334` (rectángulo a pantalla
+  completa: lista todos los draws sea cual sea el espacio/orientación de
+  los floats de `arrays[0]`; sin `gltrace_look` para no serializar con
+  `glReadPixels` por draw), escribir con `tools/herolte-drop.py` y sacar
+  el klog. **Escrito y verificado** (bloque 6 568 959, sha de lectura
+  coincide; paquete de 4 entradas, 73 728 B, en
+  `work/herolte-drop/gl-trace-package.bin`). El anillo del klog son
+  ~4 202 500 B y la traza emite ~50 KB/frame (~1 4 s a 60 fps): el usuario
+  debe deslizar sin parar hasta apagar.
+- **Análisis previsto:** cada línea `gl-at:` da el bbox (floats crudos de
+  `arrays[0]`), program, texturas ligadas (tamaño/formato, memoria de
+  surface o copia de wrap), blend y scissor; del bbox sabremos el espacio
+  (puntos 375x667 o píxeles 750x1334) y la orientación de y. Si la salida
+  sale vacía o ambigua, segunda pasada con rectángulo estrecho
+  (`0,1286,750,1334` en píxeles o `0,643,750,667` en puntos) y
+  `gltrace_look=1`. Alternativa: imagen 0351b sólo-cmdline.
