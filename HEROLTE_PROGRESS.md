@@ -1121,3 +1121,26 @@ sin arranque nuevo.
   (quad y path redondeado de 48 vértices) del mismo degradado 256x1 con
   un sobresalto de ~10 % (y=-101/-104), y su trabajo lo sobrescribe el
   compositor en el mismo frame; el A/B visual diría poco.
+- **18.º arranque pendiente: marcador `glshow` (sin flash, sólo drop
+  zone):** paquete `work/herolte-drop/glshow-package.bin` (73 728 B,
+  ident 1797185006, bloque 6 568 959, readback verificado; conserva las
+  entradas `test`/`backboardd`/`test.env` que ya corrían). `gl.args` =
+  `glshow=750x200 glshow_part=750,64` (34 B); el anterior está en
+  `gl.args.glfetch`. Cada frame, después de `target_to_surface()`,
+  `show_texture()` copia las 64 filas de arriba de la primera textura de
+  750x200 (el degradado de la barra de estado) sobre las 64 filas de
+  arriba de la IOSurface que lee la pantalla. Al deslizar: si la banda
+  desaparece bajo el marcador, sus píxeles venían del contenido (CA); si
+  la banda sigue encima del marcador, la añade el camino de presentación
+  (kernel/GPU); si no aparece marcador, el klog dirá si la textura no
+  existía (`glshow: there is no texture...` + lista de tamaños) o si el
+  kernel copia la surface antes de que el marcador se escriba.
+- **`glband=N` implementado pero sin build:** vuelca las N filas de
+  arriba de la surface presentada a `/private/var/herolte/band-S.raw`
+  (cabecera `HEROBAND` con formato de píxel); lector
+  `tools/herolte-band-image.py` (PNG + ruido por fila). Commit
+  `6fd39da` empujado a `fork/herolte`. GitHub deshabilitó Actions en el
+  fork (422 "Actions has been disabled for this repository" aunque la
+  API diga `enabled=true`): hay que entrar en la pestaña Actions del
+  fork y pulsar "enable workflows". Sin ese build el shim desplegado
+  (dylib del 10-dic) sólo tiene `glshow`, no `glband`.
