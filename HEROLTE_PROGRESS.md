@@ -1190,4 +1190,8 @@ sin arranque nuevo.
   el trace del 16.º arranque vio escribir en las filas 0..22. **Mejora
   respecto a los arranques 16-18:** antes también salía al pasar páginas
   normales del home; este arranque sólo la muestra en esas transiciones
-  (gl.args ya no lleva `glfetch=0` ni el trace).
+  (gl.args ya no lleva `glfetch=0` ni el trace). **También sale al
+  desbloquear**, sin deslizar: el disparador es la composición de la capa
+  de wallpaper/backdrop (desbloqueo, App Library, Today View), no el
+  gesto. El usuario vio además un crash de SpringBoard al abrir Ajustes
+  en ese arranque (¿backboardd? hace falta el klog/CrashReporter).
