@@ -1,0 +1,81 @@
+name: mesa-ios-shim
+
+# The EAGL/HakiOS shim alone, linked against the libOSMesa.8.dylib of an
+# earlier mesa-ios run. Mesa's compile takes most of a mesa-ios run, and a
+# shim change (gpu/eagl, gpu/hakios-gl) does not need it rebuilt: download
+# that run's artifact, clone Mesa only for its headers, run build-eagl.sh.
+# The shim reaches the phone through the USERDATA drop zone as
+# lib/libheroeagl.dylib; nothing of Apple's is in the artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mesa_run:
+        description: mesa-ios run id whose artifact holds libOSMesa.8.dylib
+        default: "48631854632"
+  push:
+    branches: [ci-shim]
+    paths:
+      - "gpu/eagl/**"
+      - "gpu/hakios-gl/**"
+      - "gpu/camera/**"
+      - "gpu/hakios-audio/**"
+      - ".github/workflows/mesa-ios-shim.yml"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: libOSMesa from an earlier mesa-ios run
+        uses: actions/download-artifact@v4
+        with:
+          name: mesa-ios
+          run-id: ${{ github.event.inputs.mesa_run || '48631854632' }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: out
+      - name: Mesa headers
+        run: |
+          # Only include/ and gl.xml are read: build-eagl links the dylib above.
+          git clone -q --depth 1 --filter=blob:none --sparse --branch mesa-25.0.7 \
+            https://gitlab.freedesktop.org/mesa/mesa.git mesa
+          git -C mesa sparse-checkout set include src/mapi/glapi/registry
+      - name: Build the shim
+        run: |
+          set -o pipefail
+          ls -l out/lib/libOSMesa.8.dylib out/lib/libdrm.2.dylib
+          MESA_INC="$PWD/mesa/include" bash gpu/eagl/build-eagl.sh out 2>&1 | tee shim.log
+          shasum -a 256 out/lib/libhakiosgl.dylib out/lib/libheroeagl.dylib | tee out/SHA256SUMS
+          # The reason this workflow exists: the surface dump must be in it.
+          strings out/lib/libhakiosgl.dylib | grep -q 'HEROBAND'
+          strings out/lib/libhakiosgl.dylib | grep -q 'glband='
+      # Logs need a GitHub sign-in to read; check-run annotations are public.
+      - name: Report build errors as annotations
+        if: failure()
+        run: |
+          test -f shim.log || exit 0
+          python3 - shim.log <<'PY'
+          import re, sys
+          clean = [re.sub(r'\x1b\[[0-9;]*m', '', l) for l in open(sys.argv[1], errors='replace').read().splitlines()]
+          cc = re.compile(r'(:\d+:\d+: (fatal )?error:|^ld: (?!warning)|Undefined symbols|clang: error|ERROR:|AssertionError|^FAILED:)')
+          hits = []
+          for i, l in enumerate(clean):
+              if cc.search(l):
+                  hits.append(' | '.join(x[:250] for x in clean[i:i + 4]))
+          esc = lambda s: s.replace('%', '%25').replace('\r', '').replace('\n', '%0A')
+          for l in hits[:9]:
+              print('::error title=build::' + esc(l[:900]))
+          print('::error title=build log tail::' + esc('\n'.join(l[:300] for l in clean[-60:])[-30000:]))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: mesa-ios-shim
+          path: |
+            out/lib/libhakiosgl.dylib
+            out/SHA256SUMS
