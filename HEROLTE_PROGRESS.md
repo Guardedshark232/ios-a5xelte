@@ -1062,3 +1062,62 @@ todo conservado, 8 391 líneas).
   listas de texturas) se truncan y pierden el salto de línea, así que
   ~4 400 de 5 238 registros quedan incrustados en la línea anterior.
   El bbox y el program caben siempre, por eso el análisis sirvió.
+
+## 2026-12-13 (análisis de la traza): la banda = la franja superior que el *damage rect* deja fuera; siguiente prueba `glfetch=0`
+
+Reanálisis del mismo klog del 16º arranque (`klog-gltrace1-2026-12-12.txt`),
+sin arranque nuevo.
+
+- **El grafo de render, por fin claro.** `into 106 (texture 384)` es la
+  pantalla: 1053 draws van a parar ahí. Hay otros FBO fuera de pantalla
+  (99/361, 49/177, 70/246, 4/4, 1/1...). El blit final
+  `program 0; textures [0] 384` sobre `into 106 (texture 384)` NO es un
+  blit: `program 0` sin textura es la función 0x59 "cst" de CoreAnimation,
+  que en OpenGL ES no dibuja nada. Todas esas "líneas finales" son no-ops.
+- **El panel sí se actualiza por regiones (damage rect), y el tercio
+  superior se queda fuera a menudo.** Por frame, el *clear* (prog 3) y la
+  primera pasada empiezan en `y0` = 0 (frames 76-80, 102-108), 96 (82),
+  992-928 (84-100, deslizando) o **32 (frames 110, 114, 116, 118)**. En
+  esos cuatro frames incluso los glifos de la barra de estado, que en el
+  frame 108 son `x325..425 y6..35`, aparecen recortados a `y32..35`: el
+  compositor cree que la zona válida empieza en y=32 y recorta todo lo de
+  arriba.
+- **Único blit de la franja exacta de la banda:** frame 106 draw 111,
+  `from 0,0 to 750,22; program 0; textures [0] 415 (750 x 406, 0x1908);
+  in the texture at 0,0; blend on; scissor on 0,0 750x22`. Copia **las 22
+  filas de arriba** (≈ la banda de ~20 px) desde una textura de
+  **750x406**, no de 750x1334. 415 la escribe prog 16 en frames 96-100
+  (`into 114`), con un quad de 0,0..750,1334 sobre un target de 406
+  filas.
+- **La orientación queda cerrada:** y=0 es ARRIBA. El reloj de la barra de
+  estado es el draw `x325..425 y6..35` (100x29 px = 50x14.5 pt, centrado).
+  Un indicador de home sería 134x5 pt y estaría abajo: no encaja.
+- **Descartado el *race* de GPU:** el log dice en la línea 834
+  `hakios-gl: a frame is waited for here, before it is handed to the
+  display`, o sea `wait_for_frames=1` (glFinish por frame). La banda no es
+  el CPU adelantando a la GPU; `glwait=1` no cambiaría nada.
+- **Siguiente prueba (sin flash), `glfetch=0`:** el shim ofrece
+  `GL_EXT_shader_framebuffer_fetch` (línea 1000 del klog) y CoreAnimation
+  lo usa para las capas "vibrant" (`gl_LastFragData`, la capa
+  translúcida que hay detrás de la barra de estado). Con el *damage rect*
+  dejando fuera `y<32`, un shader que lee el píxel que va a escribir en
+  esa franja realimenta píxeles viejos -> ruido por píxel (= la
+  "estática"). Con `glfetch=0` el shim retira la extensión de la lista
+  (línea 3973) y usa `vibrant_copy_fragment`/"vcm", que lee el fondo de
+  una **copia explícita** del framebuffer hecha justo antes del draw
+  (`BACKDROP_UNIT 7`, `origin`): misma aritmética, sin lectura indefinida.
+  Si la banda desaparece, la causa es esa y además queda un arreglo.
+- **Paquete construido y verificado (sin escribir: no hay teléfono
+  conectado):** `work/herolte-drop/glfetch-package.bin` (73 728 B, ident
+  1797172125, sha256
+  `3e4a5f79bca37147a33c336712b5904164a502243b96ac42e1defae14ce5af15`);
+  las otras 3 entradas son idénticas byte a byte a las que ya corren.
+  `gl.args` = `glfetch=0 gltrace=1-1000000 gltrace_place=0,0,750,40`
+  (53 B). El `gl.args` anterior está guardado como `gl.args.gltrace`.
+  Comprobación en el próximo klog: con `glfetch=0` la lista de
+  extensiones de la línea "asked for string 0x1f03" ya NO debe contener
+  `GL_EXT_shader_framebuffer_fetch`.
+- **Se descartó por ahora `glskip=16,54`:** 16/54 son sólo dos variantes
+  (quad y path redondeado de 48 vértices) del mismo degradado 256x1 con
+  un sobresalto de ~10 % (y=-101/-104), y su trabajo lo sobrescribe el
+  compositor en el mismo frame; el A/B visual diría poco.
