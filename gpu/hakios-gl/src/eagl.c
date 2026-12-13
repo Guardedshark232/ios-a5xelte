@@ -54,9 +54,11 @@
  * share one, glwait=1 waits for the GPU at the end of every frame and glwait=0 never (see
  * wait_for_frames), glfetch=0 keeps EXT_shader_framebuffer_fetch from CoreAnimation (see
  * fetch_offered), glgroup=0 leaves vibrant layers inside groups as they were (see group_draw_begin()), glprecision=0 leaves the shaders' "lowp" and "mediump" as they are (see all_highp), glenv=NAME=VALUE puts that into the environment for the library to find
- * (its own switches: FD_MESA_DEBUG=sysmem, say), vblur=0 blurs nothing whose radius varies and
- * vblur=2 paints such blurs by their masks instead (see vblur_on), glframes=1 writes a line for
- * every frame (see frame_end()).
+ * (its own switches: FD_MESA_DEBUG=sysmem, say), glband=N writes down, of every frame drawn into a
+ * display-sized surface, the top N rows of that surface's memory when they change (ten files in turn,
+ * see band_dump()): what the display is handed, row for row, against what was drawn; vblur=0 blurs
+ * nothing whose radius varies and vblur=2 paints such blurs by their masks instead (see vblur_on),
+ * glframes=1 writes a line for every frame (see frame_end()).
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
@@ -1375,6 +1377,168 @@ show_texture(struct eagl *e, struct image *image)
 	free(pixels);
 }
 
+/*
+ * Boot-arg glband=N (Galaxy S7 port, a diagnostic): of every frame that is drawn into a display-sized
+ * surface, the top N rows of that surface's memory are written to /private/var/herolte/band-S.raw, ten
+ * files in turn, when they change (and every glband_every frames besides). That memory is what the
+ * display is handed before any scaling, so a strip of noise in it is drawn by CoreAnimation and one
+ * that shows on the panel without being here comes from the display's path (see present()).
+ * glband_spacing=N sets the least frames between two writes (24 by default), glband_every=N the most
+ * frames apart they may be (600).
+ */
+#define BAND_FILES      10
+#define BAND_WATCHED    8
+static unsigned band_rows;                      /* boot-arg glband=N */
+static unsigned band_spacing = 24;              /* boot-arg glband_spacing=N */
+static unsigned band_every = 120;               /* boot-arg glband_every=N */
+static unsigned band_dumps;                     /* (which of the files comes next) */
+struct band_watch {
+	GLuint texture;
+	unsigned frame;
+	uint64_t signature;
+	bool used;
+};
+static struct band_watch band_watched[BAND_WATCHED];
+
+/* Every sixteenth byte of the rows: enough to tell one frame's picture from the next, and cheap. */
+static uint64_t
+band_signature(const uint8_t *base, size_t stride, unsigned rows)
+{
+	uint64_t hash = 1469598103934665603ULL;
+
+	for (unsigned y = 0; y < rows; y++) {
+		const uint8_t *row = base + (size_t)y * stride;
+
+		for (size_t x = 0; x < stride; x += 16) {
+			hash ^= row[x];
+			hash *= 1099511628211ULL;
+		}
+	}
+	return hash;
+}
+
+static void
+band_dump(struct eagl *e, struct image *image)
+{
+	struct {
+		char magic[8];          /* "HEROBAND" */
+		uint64_t tick, signature;
+		uint32_t version, frame, texture, surface, width, height, rows, stride, pixel_format, invert, slot, reserved;
+	} header;
+	struct band_watch *watch = NULL, *oldest = NULL;
+	IOSurfaceRef surface = image->surface;
+	size_t stride, bytes;
+	unsigned rows, slot, frame = e->frames + 1;
+	uint64_t signature;
+	const uint8_t *base;
+	uint8_t *buffer;
+	char path[64];
+	int fd;
+
+	if (band_rows == 0 || surface == NULL || image->width < 700 || image->height < 1300) {
+		return;
+	}
+	stride = IOSurfaceGetBytesPerRow(surface);
+	rows = band_rows < (unsigned)image->height ? band_rows : (unsigned)image->height;
+	if (stride == 0 || stride > 16384 || (bytes = (size_t)rows * stride) > 8u * 1024u * 1024u) {
+		return;
+	}
+	if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL) != 0) {
+		return;
+	}
+	base = IOSurfaceGetBaseAddress(surface);
+	signature = band_signature(base, stride, rows);
+	for (unsigned i = 0; i < BAND_WATCHED; i++) {
+		struct band_watch *at = &band_watched[i];
+
+		if (!at->used) {
+			continue;
+		}
+		if (at->texture == image->texture) {
+			watch = at;
+		}
+		if (oldest == NULL || at->frame < oldest->frame) {
+			oldest = at;
+		}
+	}
+	if (watch != NULL && signature == watch->signature && frame - watch->frame < band_every) {
+		IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+		return;
+	}
+	if (watch != NULL && frame - watch->frame < band_spacing) {
+		IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+		return;
+	}
+	if (watch == NULL) {
+		for (unsigned i = 0; i < BAND_WATCHED && watch == NULL; i++) {
+			if (!band_watched[i].used) {
+				watch = &band_watched[i];
+				watch->used = true;
+				watch->texture = image->texture;
+			}
+		}
+		if (watch == NULL) {
+			watch = oldest;
+			if (watch == NULL) {
+				IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+				return;
+			}
+			watch->texture = image->texture;
+		}
+	}
+	if (band_dumps == 0) {
+		for (unsigned i = 0; i < BAND_FILES; i++) {
+			snprintf(path, sizeof(path), "/private/var/herolte/band-%u.raw", i);
+			unlink(path);
+		}
+	}
+	buffer = malloc(bytes);
+	if (buffer == NULL) {
+		IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+		return;
+	}
+	memcpy(buffer, base, bytes);
+	IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+	slot = band_dumps % BAND_FILES;
+	memset(&header, 0, sizeof(header));
+	memcpy(header.magic, "HEROBAND", 8);
+	header.version = 1;
+	header.frame = frame;
+	header.texture = image->texture;
+	header.surface = (uint32_t)IOSurfaceGetID(surface);
+	header.width = (uint32_t)image->width;
+	header.height = (uint32_t)image->height;
+	header.rows = rows;
+	header.stride = (uint32_t)stride;
+	header.pixel_format = (uint32_t)IOSurfaceGetPixelFormat(surface);
+	header.invert = image->invert ? 1 : 0;
+	header.slot = slot;
+	header.tick = now_us();
+	header.signature = signature;
+	snprintf(path, sizeof(path), "/private/var/herolte/band-%u.raw", slot);
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd >= 0) {
+		ssize_t wrote = write(fd, &header, sizeof(header));
+
+		if (wrote == (ssize_t)sizeof(header)) {
+			wrote = write(fd, buffer, bytes);
+		}
+		close(fd);
+		if (wrote == (ssize_t)bytes) {
+			watch->signature = signature;
+			watch->frame = frame;
+			band_dumps++;
+			say("hakios-gl: band: frame %u texture %u surface %u %dx%d, top %u rows (%zu bytes a row, %#x) in %s\n", frame,
+			    image->texture, header.surface, image->width, image->height, rows, stride, header.pixel_format, path);
+		} else {
+			say("hakios-gl: band: %s: the write failed\n", path);
+		}
+	} else {
+		say("hakios-gl: band: %s: could not be created\n", path);
+	}
+	free(buffer);
+}
+
 /* Before the first drawing of a frame: the textures whose IOSurfaces somebody has written to since. */
 static void
 frame_begin(struct eagl *e)
@@ -1480,10 +1644,21 @@ frame_end(struct eagl *e, bool finished)
 			hakios_gl_surface_written(e->gl, IOSurfaceGetID(e->images[i].surface));
 		}
 	}
+	if (band_rows != 0) {
+		/* (after what the display is told: the surface is what it will read, the GPU waited for) */
+		for (unsigned i = 0; i < e->image_count; i++) {
+			if (e->images[i].target && e->images[i].drawn && e->images[i].mirror != 0) {
+				band_dump(e, &e->images[i]);
+			}
+		}
+	}
 	for (unsigned i = 0; i < e->image_count; i++) {
 		if (e->images[i].target && e->images[i].drawn) {
 			copied += !e->images[i].shared;
 			target_to_surface(e, &e->images[i]);
+			if (band_rows != 0 && e->images[i].mirror == 0) {
+				band_dump(e, &e->images[i]);
+			}
 			if (shown_texture != 0) {
 				show_texture(e, &e->images[i]);
 			}
@@ -5148,6 +5323,16 @@ install(void)
 				shown_zoom = (GLint)strtol(argument + 12, NULL, 10);
 				shown_zoom = shown_zoom < 1 ? 1 : shown_zoom;
 			}
+		}
+		if ((argument = strstr(arguments, "glband=")) != NULL) {
+			band_rows = (unsigned)strtoul(argument + 7, NULL, 10);
+			band_rows = band_rows > 256 ? 256 : band_rows;
+		}
+		if ((argument = strstr(arguments, "glband_spacing=")) != NULL) {
+			band_spacing = (unsigned)strtoul(argument + 15, NULL, 10);
+		}
+		if ((argument = strstr(arguments, "glband_every=")) != NULL) {
+			band_every = (unsigned)strtoul(argument + 13, NULL, 10);
 		}
 		share_surfaces = strstr(arguments, "glcopy=1") == NULL;
 		blit_targets = strstr(arguments, "glblit=0") == NULL;
