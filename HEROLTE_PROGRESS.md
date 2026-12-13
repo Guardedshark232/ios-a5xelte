@@ -1148,8 +1148,17 @@ sin arranque nuevo.
   arriba de la surface presentada a `/private/var/herolte/band-S.raw`
   (cabecera `HEROBAND` con formato de píxel); lector
   `tools/herolte-band-image.py` (PNG + ruido por fila). Commit
-  `6fd39da` empujado a `fork/herolte`. GitHub deshabilitó Actions en el
-  fork (422 "Actions has been disabled for this repository" aunque la
-  API diga `enabled=true`): hay que entrar en la pestaña Actions del
-  fork y pulsar "enable workflows". Sin ese build el shim desplegado
-  (dylib del 10-dic) sólo tiene `glshow`, no `glband`.
+  `6fd39da` empujado a `fork/herolte`. Sin ese build el shim
+  desplegado (dylib del 10-dic) sólo tiene `glshow`, no `glband`.
+- **Actions vuelve a estar activo (13-dic):** el usuario lo habilitó en
+  el fork. El `mesa-ios` completo (`49144619928`, `herolte`) quedó 26
+  min en el `brew` de `Deps` (auto-update) y se canceló; el reintento
+  `49147990768` (`ci-lean`, `HOMEBREW_NO_AUTO_UPDATE=1`) pasó `Deps` y
+  a los 50 min seguía compilando Mesa en `Build` (límite 90). Para no
+  esperar a Mesa por un cambio del shim se añadió
+  `.github/workflows/mesa-ios-shim.yml` (commit `d2ddf49`, run
+  `49153710902`): descarga el artefacto `mesa-ios` del run
+  `48631854632` (`libOSMesa.8.dylib`, `libdrm.2.dylib`), clona Mesa sólo
+  para `include/` y `gl.xml` y ejecuta `build-eagl.sh`; falla si el
+  dylib no contiene `HEROBAND`/`glband=`. El resultado se despliega como
+  siempre, `lib/libheroeagl.dylib` en el drop zone (no toca BOOT).
