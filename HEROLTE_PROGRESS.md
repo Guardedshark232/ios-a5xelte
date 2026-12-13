@@ -1135,6 +1135,15 @@ sin arranque nuevo.
   (kernel/GPU); si no aparece marcador, el klog dirá si la textura no
   existía (`glshow: there is no texture...` + lista de tamaños) o si el
   kernel copia la surface antes de que el marcador se escriba.
+- **18.º arranque: el marcador no llegó a pintarse (prueba inválida):**
+  el klog (`klog-glshow1-2026-12-13.txt`) dice `glshow: there is no
+  texture of 750 x 200`; la lista del frame 1 (truncada a 1024 B) tiene
+  27/28 750x1334, 32 509x53, 34/35/42 256x1, 36 256x256, etc., y ninguna
+  750x200 por debajo del nombre 256. `texture_of_size()` sólo busca
+  nombres 1..511 y en el 17.º arranque la 750x200 era la 540: elegir por
+  tamaño no es fiable. El toque volvió a congelarse (APM), como en el
+  arranque anterior. Este arranque no dice nada sobre la banda; la
+  prueba directa sigue siendo `glband`.
 - **`glband=N` implementado pero sin build:** vuelca las N filas de
   arriba de la surface presentada a `/private/var/herolte/band-S.raw`
   (cabecera `HEROBAND` con formato de píxel); lector
