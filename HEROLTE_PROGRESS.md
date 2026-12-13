@@ -1182,3 +1182,12 @@ sin arranque nuevo.
   `band-0..9.raw` cuando cambian (mín. 24 frames, máx. 120). Si el volcado
   trae el ruido, lo dibuja CoreAnimation en la surface; si está limpio,
   la banda la añade el camino de presentación (kernel/Mali).
+- **19.º arranque, observación del usuario:** la banda **no** sale al
+  pasar páginas normales del home; sale al entrar y salir de la **App
+  Library** (página a la derecha del home) y del **menú de la izquierda**
+  (Today View/widgets) y al volver. Son las dos vistas con capa de fondo
+  borroso/dim del wallpaper, lo que encaja con la textura de 750x406 que
+  el trace del 16.º arranque vio escribir en las filas 0..22. **Mejora
+  respecto a los arranques 16-18:** antes también salía al pasar páginas
+  normales del home; este arranque sólo la muestra en esas transiciones
+  (gl.args ya no lleva `glfetch=0` ni el trace).
