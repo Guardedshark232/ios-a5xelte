@@ -51,9 +51,10 @@ jobs:
           ls -l out/lib/libOSMesa.8.dylib out/lib/libdrm.2.dylib
           MESA_INC="$PWD/mesa/include" bash gpu/eagl/build-eagl.sh out 2>&1 | tee shim.log
           shasum -a 256 out/lib/libhakiosgl.dylib out/lib/libheroeagl.dylib | tee out/SHA256SUMS
-          # The reason this workflow exists: the surface dump must be in it.
-          strings out/lib/libhakiosgl.dylib | grep -q 'HEROBAND'
-          strings out/lib/libhakiosgl.dylib | grep -q 'glband='
+          # The reason this workflow exists: the surface dump must be in it. ("HEROBAND" is a
+          # memcpy of 8 constant bytes, which the compiler inlines, so look for the path and arg.)
+          grep -a -q 'band-%u.raw' out/lib/libhakiosgl.dylib
+          grep -a -q 'glband=' out/lib/libhakiosgl.dylib
       # Logs need a GitHub sign-in to read; check-run annotations are public.
       - name: Report build errors as annotations
         if: failure()
