@@ -24,6 +24,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Deps
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           brew install meson ninja bison pkg-config || true
           python3 -m venv "$RUNNER_TEMP/venv"
