@@ -1160,5 +1160,25 @@ sin arranque nuevo.
   `49153710902`): descarga el artefacto `mesa-ios` del run
   `48631854632` (`libOSMesa.8.dylib`, `libdrm.2.dylib`), clona Mesa sólo
   para `include/` y `gl.xml` y ejecuta `build-eagl.sh`; falla si el
-  dylib no contiene `HEROBAND`/`glband=`. El resultado se despliega como
-  siempre, `lib/libheroeagl.dylib` en el drop zone (no toca BOOT).
+  dylib no contiene `band-%u.raw`/`glband=`. El resultado se despliega
+  como siempre, `lib/libheroeagl.dylib` en el drop zone (no toca BOOT).
+- **Shim con `glband` construido y desplegado (sin tocar BOOT):** el run
+  `49153924917` (shim-only) terminó en 1m11s y el `mesa-ios` completo
+  `49147990768` en 56m30s. `libhakiosgl.dylib` sha256
+  `3df33815…e023efa1`, 682 320 B, contiene `glband=`, `glband_spacing=`,
+  `glband_every=` y `/private/var/herolte/band-%u.raw` (el primer run
+  falló sólo porque el chequeo buscaba `HEROBAND`, que el compilador
+  alinea como constante de 8 bytes). Paquete `glband=64`:
+  `work/herolte-drop/glband-package.bin`, 757 760 B, ident 1797190524,
+  bloque 6 568 959, readback verificado; incluye `test`, `backboardd`,
+  `test.env`, `lib/libheroeagl.dylib` y `gl.args`. Rollback listo:
+  `work/herolte-drop/rollback-package.bin` (shim del 10-dic, `gl.args`
+  vacío).
+- **19.º arranque: procedimiento:** TWRP → Reboot → Power Off (resetea
+  el APM/M3), arrancar TWRP, Reboot → System, desbloquear y deslizar
+  10–15 s (home, App Library, Ajustes). `band_dump()` corre tras
+  `hakios_gl_surface_written()`/`target_to_surface()`, sobre la surface
+  de 750x1334 que lee la pantalla: escribe las 64 filas de arriba en
+  `band-0..9.raw` cuando cambian (mín. 24 frames, máx. 120). Si el volcado
+  trae el ruido, lo dibuja CoreAnimation en la surface; si está limpio,
+  la banda la añade el camino de presentación (kernel/Mali).
